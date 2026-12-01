@@ -1,0 +1,289 @@
+import { describe, expect, it } from 'vitest'
+import { BLE_CHUNK_SIZE, BleTransport, buildBleRequestOptions, chunkBytes } from '../BleTransport'
+import { TransportError } from '../Transport'
+
+// ------------------------------------------------------------- Web Bluetooth falso
+
+class FakeChar extends EventTarget {
+  readonly uuid: string
+  readonly properties: BluetoothCharacteristicProperties
+  value: DataView | null = null
+  notifying = false
+  readonly writes: { method: string; bytes: number[] }[] = []
+  readonly withoutResponse: boolean
+  private busy = false
+
+  constructor(uuid: string, opts: { writeWithoutResponse?: boolean; hasNewMethods?: boolean } = {}) {
+    super()
+    this.uuid = uuid
+    this.withoutResponse = opts.writeWithoutResponse ?? true
+    this.properties = { read: true, write: true, writeWithoutResponse: this.withoutResponse, notify: true, indicate: false }
+    if (opts.hasNewMethods === false) {
+      // Chrome viejo: solo writeValue
+      Object.defineProperty(this, 'writeValueWithoutResponse', { value: undefined })
+      Object.defineProperty(this, 'writeValueWithResponse', { value: undefined })
+    }
+  }
+
+  private async record(method: string, data: BufferSource) {
+    // Simula "GATT operation already in progress" si se escribe en paralelo
+    if (this.busy) throw new DOMException('GATT operation already in progress.', 'NetworkError')
+    this.busy = true
+    await new Promise((r) => setTimeout(r, 1))
+    const view = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    this.writes.push({ method, bytes: [...view] })
+    this.busy = false
+  }
+
+  writeValue(data: BufferSource) {
+    return this.record('writeValue', data)
+  }
+  writeValueWithResponse(data: BufferSource) {
+    return this.record('withResponse', data)
+  }
+  writeValueWithoutResponse(data: BufferSource) {
+    return this.record('withoutResponse', data)
+  }
+  async startNotifications() {
+    this.notifying = true
+    return this as unknown as BluetoothRemoteGATTCharacteristic
+  }
+  async stopNotifications() {
+    this.notifying = false
+    return this as unknown as BluetoothRemoteGATTCharacteristic
+  }
+  /** El módulo manda bytes al navegador */
+  notify(bytes: number[]) {
+    this.value = new DataView(new Uint8Array(bytes).buffer)
+    this.dispatchEvent(new Event('characteristicvaluechanged'))
+  }
+}
+
+class FakeService {
+  readonly uuid: string
+  readonly chars: Map<string, FakeChar>
+  constructor(uuid: string, chars: FakeChar[]) {
+    this.uuid = uuid
+    this.chars = new Map(chars.map((c) => [c.uuid, c]))
+  }
+  async getCharacteristic(uuid: BluetoothCharacteristicUUID) {
+    const c = this.chars.get(norm(uuid))
+    if (!c) throw new DOMException('No Characteristics matching UUID found in Service.', 'NotFoundError')
+    return c as unknown as BluetoothRemoteGATTCharacteristic
+  }
+}
+
+function norm(uuid: BluetoothServiceUUID): string {
+  return typeof uuid === 'number' ? `0000${uuid.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb` : uuid.toLowerCase()
+}
+
+class FakeDevice extends EventTarget {
+  readonly id = 'dev1'
+  readonly name: string
+  readonly gatt: BluetoothRemoteGATTServer
+  readonly services: Map<string, FakeService>
+  connected = false
+
+  constructor(name: string, services: FakeService[]) {
+    super()
+    this.name = name
+    this.services = new Map(services.map((s) => [s.uuid, s]))
+    this.gatt = makeGatt(this)
+  }
+
+  /** El módulo se apaga o se aleja */
+  drop() {
+    this.connected = false
+    this.dispatchEvent(new Event('gattserverdisconnected'))
+  }
+}
+
+function makeGatt(dev: FakeDevice): BluetoothRemoteGATTServer {
+  const gatt: BluetoothRemoteGATTServer = {
+    get connected() {
+      return dev.connected
+    },
+    device: dev as unknown as BluetoothDevice,
+    async connect() {
+      dev.connected = true
+      return gatt
+    },
+    disconnect() {
+      if (!dev.connected) return
+      dev.connected = false
+      dev.dispatchEvent(new Event('gattserverdisconnected'))
+    },
+    async getPrimaryService(uuid: BluetoothServiceUUID) {
+      const s = dev.services.get(norm(uuid))
+      if (!s) throw new DOMException(`No Services matching UUID ${norm(uuid)} found in Device.`, 'NotFoundError')
+      return s as unknown as BluetoothRemoteGATTService
+    },
+  }
+  return gatt
+}
+
+function fakeBluetooth(device: FakeDevice | Error) {
+  const calls: RequestDeviceOptions[] = []
+  const bt = {
+    calls,
+    async requestDevice(opts: RequestDeviceOptions) {
+      calls.push(opts)
+      if (device instanceof Error) throw device
+      return device as unknown as BluetoothDevice
+    },
+  }
+  return bt as unknown as Bluetooth & { calls: RequestDeviceOptions[] }
+}
+
+const HM10 = norm(0xffe0)
+const HM10_CHAR = norm(0xffe1)
+const NUS = '6e400001-b5a3-f393-e0a9-e50e24dcca9e'
+const NUS_RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'
+const NUS_TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'
+
+function setup(device: FakeDevice | Error) {
+  const data: string[] = []
+  const closes: (string | undefined)[] = []
+  const bluetooth = fakeBluetooth(device)
+  const t = new BleTransport({ onData: (c) => data.push(c), onClose: (r) => closes.push(r) }, { bluetooth, os: 'mac' })
+  return { t, data, closes, bluetooth }
+}
+
+// ------------------------------------------------------------- pruebas
+
+describe('chunkBytes', () => {
+  it('trocea en paquetes de 20 bytes', () => {
+    const bytes = new TextEncoder().encode('$SET,vrecta,120*4A\n$SET,kd,4.2*00\n')
+    const parts = chunkBytes(bytes)
+    expect(parts.every((p) => p.length <= BLE_CHUNK_SIZE)).toBe(true)
+    expect(parts.map((p) => p.length)).toEqual([20, 14])
+    expect(new TextDecoder().decode(new Uint8Array(parts.flatMap((p) => [...p])))).toBe('$SET,vrecta,120*4A\n$SET,kd,4.2*00\n')
+  })
+
+  it('cadena vacía = sin paquetes', () => {
+    expect(chunkBytes(new Uint8Array(0))).toEqual([])
+  })
+})
+
+describe('BleTransport', () => {
+  it('pide todos los dispositivos con los servicios UART en optionalServices', async () => {
+    const char = new FakeChar(HM10_CHAR)
+    const { t, bluetooth } = setup(new FakeDevice('BT05', [new FakeService(HM10, [char])]))
+    await t.connect()
+    const opts = bluetooth.calls[0]
+    expect(opts.acceptAllDevices).toBe(true)
+    expect(opts.optionalServices).toContain(0xffe0)
+    expect(opts.optionalServices).toContain(NUS)
+    expect(buildBleRequestOptions().filters).toBeUndefined()
+    expect(t.label).toBe('BT05 · BLE')
+    expect(char.notifying).toBe(true)
+  })
+
+  it('elige el perfil disponible (Nordic UART)', async () => {
+    const rx = new FakeChar(NUS_RX)
+    const tx = new FakeChar(NUS_TX)
+    const { t } = setup(new FakeDevice('nRF', [new FakeService(NUS, [rx, tx])]))
+    await t.connect()
+    expect(t.profile?.name).toBe('Nordic UART')
+    await t.write('$GET*47\n')
+    expect(rx.writes.length).toBe(1)
+    expect(tx.writes.length).toBe(0)
+  })
+
+  it('escribe en serie, troceado, con writeValueWithoutResponse', async () => {
+    const char = new FakeChar(HM10_CHAR)
+    const { t } = setup(new FakeDevice('HMSoft', [new FakeService(HM10, [char])]))
+    await t.connect()
+    const a = '$SET,vrecta,120*4A\n'
+    const b = '$SET,velocidadMaxima,255*11\n'
+    // Sin await entre las dos: deben salir en orden y sin escrituras simultáneas
+    await Promise.all([t.write(a), t.write(b)])
+    expect(char.writes.every((w) => w.method === 'withoutResponse')).toBe(true)
+    expect(char.writes.every((w) => w.bytes.length <= 20)).toBe(true)
+    const sent = new TextDecoder().decode(new Uint8Array(char.writes.flatMap((w) => w.bytes)))
+    expect(sent).toBe(a + b)
+  })
+
+  it('usa writeValueWithResponse si el módulo no acepta sin respuesta', async () => {
+    const char = new FakeChar(HM10_CHAR, { writeWithoutResponse: false })
+    const { t } = setup(new FakeDevice('JDY-08', [new FakeService(HM10, [char])]))
+    await t.connect()
+    await t.write('$STOP*0F\n')
+    expect(char.writes[0].method).toBe('withResponse')
+  })
+
+  it('Chrome viejo (solo writeValue) también funciona', async () => {
+    const char = new FakeChar(HM10_CHAR, { hasNewMethods: false })
+    const { t } = setup(new FakeDevice('CC41-A', [new FakeService(HM10, [char])]))
+    await t.connect()
+    await t.write('$STOP*0F\n')
+    expect(char.writes[0].method).toBe('writeValue')
+  })
+
+  it('reensambla notificaciones partidas (incluso un carácter UTF-8 a la mitad)', async () => {
+    const char = new FakeChar(HM10_CHAR)
+    const { t, data } = setup(new FakeDevice('BT05', [new FakeService(HM10, [char])]))
+    await t.connect()
+    const bytes = [...new TextEncoder().encode('$L,Listo á*00\n')]
+    const cut = bytes.indexOf(0xc3) + 1 // parte la "á" (0xC3 0xA1)
+    char.notify(bytes.slice(0, cut))
+    char.notify(bytes.slice(cut))
+    expect(data.join('')).toBe('$L,Listo á*00\n')
+    expect(data.join('')).not.toContain('�')
+  })
+
+  it('avisa si el módulo se desconecta solo', async () => {
+    const dev = new FakeDevice('BT05', [new FakeService(HM10, [new FakeChar(HM10_CHAR)])])
+    const { t, closes } = setup(dev)
+    await t.connect()
+    dev.drop()
+    await new Promise((r) => setTimeout(r, 5))
+    expect(closes.length).toBe(1)
+    expect(closes[0]).toContain('Se perdió la conexión Bluetooth LE')
+    await expect(t.write('x')).rejects.toBeInstanceOf(TransportError)
+  })
+
+  it('si el módulo se cae mientras conecta, solo falla connect() (sin aviso de conexión perdida)', async () => {
+    const char = new FakeChar(HM10_CHAR)
+    const dev = new FakeDevice('BT05', [new FakeService(HM10, [char])])
+    char.startNotifications = async () => {
+      dev.drop()
+      throw new DOMException('GATT Server is disconnected. Cannot perform GATT operations.', 'NetworkError')
+    }
+    const { t, closes } = setup(dev)
+    await expect(t.connect()).rejects.toMatchObject({ code: 'open-failed' })
+    await new Promise((r) => setTimeout(r, 5))
+    expect(closes).toEqual([])
+  })
+
+  it('disconnect() cierra limpio, sin motivo de error y una sola vez', async () => {
+    const char = new FakeChar(HM10_CHAR)
+    const dev = new FakeDevice('BT05', [new FakeService(HM10, [char])])
+    const { t, closes } = setup(dev)
+    await t.connect()
+    await t.disconnect()
+    await t.disconnect()
+    expect(closes).toEqual([undefined])
+    expect(dev.connected).toBe(false)
+    expect(char.notifying).toBe(false)
+  })
+
+  it('sin servicio UART conocido: error no-service y se desconecta', async () => {
+    const dev = new FakeDevice('Audífonos', [new FakeService(norm(0x180f), [])])
+    const { t } = setup(dev)
+    await expect(t.connect()).rejects.toMatchObject({ code: 'no-service' })
+    expect(dev.connected).toBe(false)
+  })
+
+  it('traduce el adaptador apagado y la cancelación', async () => {
+    const off = setup(new DOMException('Bluetooth adapter not available.', 'NotFoundError'))
+    await expect(off.t.connect()).rejects.toMatchObject({ code: 'adapter-off' })
+    const cancel = setup(new DOMException('User cancelled the requestDevice() chooser.', 'NotFoundError'))
+    await expect(cancel.t.connect()).rejects.toMatchObject({ code: 'cancelled' })
+  })
+
+  it('sin Web Bluetooth: unsupported', async () => {
+    const t = new BleTransport({ onData: () => {}, onClose: () => {} }, { bluetooth: null })
+    await expect(t.connect()).rejects.toMatchObject({ code: 'unsupported' })
+  })
+})

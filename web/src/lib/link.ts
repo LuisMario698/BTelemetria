@@ -1,14 +1,19 @@
+import { create } from 'zustand'
 import { useAppStore } from '../store/useAppStore'
 import { consoleLog } from './consoleLog'
+import { detectEnv } from './env'
 import { cmd } from './protocol/commands'
 import { RUNNING_STATES, type CarState, type Frame } from './protocol/frames'
 import { FrameParser } from './protocol/parser'
 import { stopRecording } from './sessions/recorder'
 import { stopReplay } from './sessions/replay'
 import { telemetry } from './telemetry/telemetryStore'
+import { BleTransport, listKnownBleDevices } from './transport/BleTransport'
+import { errorText } from './transport/errors'
+import { diagnoseNoData, GET_RETRY_MS, NO_DATA_TIMEOUT_MS, type NoDataDiagnosis, type RxStats } from './transport/health'
 import { SimulatorTransport } from './transport/SimulatorTransport'
 import { TransportError, type Transport, type TransportKind } from './transport/Transport'
-import { WebSerialTransport } from './transport/WebSerialTransport'
+import { DEFAULT_BAUD, listKnownPorts, WebSerialTransport, type SerialPickMode } from './transport/WebSerialTransport'
 
 /**
  * "Link" con el carrito: crea el transporte, parsea las tramas y las reparte
@@ -21,36 +26,201 @@ let pingTimer: ReturnType<typeof setInterval> | null = null
 let lastFrameAt = 0
 let prevState: CarState = 'STOP'
 let lapBoundary = 0
+let connecting = false
+/** Pings automáticos pendientes: token → hora de envío (los demás $O son de la consola) */
+const autoPings = new Map<number, number>()
+/** Hasta cuándo los $P recibidos reemplazan lo que el usuario editaba (tras Leer, LOAD o DEF) */
+let overwriteDraftUntil = 0
+/** Aviso de "Conectado a…": el saludo ($L) del carrito se une a él en lugar de apilar otro */
+let connectToast: { id: number; label: string; at: number } | null = null
+/** $L que llegó mientras se abría la conexión (el simulador saluda antes de terminar connect) */
+let pendingHello: string | null = null
 
 const store = () => useAppStore.getState()
 
-export async function connect(kind: TransportKind) {
-  if (transport) await disconnect()
-  if (store().replay) stopReplay()
-  const events = {
-    onData: (chunk: string) => handleData(chunk),
-    onClose: (reason?: string) => handleClose(reason),
-  }
-  const t = kind === 'simulator' ? new SimulatorTransport(events) : new WebSerialTransport(kind, events)
-  store().set({ status: 'connecting', transportKind: kind })
+// -------------------------------------------------------------- salud del enlace
+interface LinkHealthState {
+  /** Conectado, pero sin tramas válidas tras NO_DATA_TIMEOUT_MS */
+  noData: NoDataDiagnosis | null
+}
+
+export const useLinkHealth = create<LinkHealthState>(() => ({ noData: null }))
+
+export function dismissNoData() {
+  useLinkHealth.setState({ noData: null })
+}
+
+let rx: RxStats = { bytes: 0, valid: 0, invalid: 0 }
+let gotParams = false
+let watchTimers: ReturnType<typeof setTimeout>[] = []
+
+function stopWatch() {
+  for (const t of watchTimers) clearTimeout(t)
+  watchTimers = []
+}
+
+function startWatch(kind: TransportKind, os: ReturnType<typeof detectEnv>['os'], baud: number) {
+  stopWatch()
+  rx = { bytes: 0, valid: 0, invalid: 0 }
+  gotParams = false
+  dismissNoData()
+  if (kind === 'simulator') return
+  // Los primeros bytes justo después de abrir RFCOMM a veces se pierden: se repite $GET
+  watchTimers.push(
+    setTimeout(() => {
+      if (transport && !gotParams) void send(cmd.get())
+    }, GET_RETRY_MS),
+  )
+  watchTimers.push(
+    setTimeout(() => {
+      if (!transport) return
+      const d = diagnoseNoData(rx, kind, os, baud)
+      if (!d) return
+      useLinkHealth.setState({ noData: d })
+      consoleLog.add('err', `${d.title}. Causas probables: ${d.causes.join(' · ')}`)
+    }, NO_DATA_TIMEOUT_MS),
+  )
+}
+
+// -------------------------------------------------------------- conexión
+export interface ConnectOptions {
+  /** Puerto serie ya autorizado (getPorts): se abre sin selector */
+  port?: SerialPort
+  /** Dispositivo BLE ya autorizado (getDevices) */
+  device?: BluetoothDevice
+  /** Selector de Web Serial: solo HC-05 ('bluetooth') o todos los puertos ('any') */
+  mode?: SerialPickMode
+  /** Solo para cable USB o puertos del sistema; en RFCOMM se ignora */
+  baud?: number
+  /** No mostrar el error como toast (el diálogo lo muestra en su lugar) */
+  silent?: boolean
+}
+
+/**
+ * Conecta y devuelve null si todo salió bien, o el error para mostrarlo.
+ * Importante: el selector del navegador solo abre si se pide justo tras el clic,
+ * así que aquí no hay esperas largas antes de requestPort/requestDevice.
+ */
+export async function connect(kind: TransportKind, opts: ConnectOptions = {}): Promise<TransportError | null> {
+  if (connecting) return new TransportError('Ya hay una conexión en curso.', 'busy')
+  connecting = true
   try {
-    await t.connect()
-  } catch (err) {
-    store().set({ status: 'disconnected', transportKind: null })
-    const msg = err instanceof TransportError ? err.message : `Error al conectar: ${String(err)}`
-    store().toast('error', msg)
-    consoleLog.add('err', msg)
-    return
+    if (transport) await disconnect()
+    if (store().replay) stopReplay()
+    const env = detectEnv()
+    const baud = opts.baud ?? DEFAULT_BAUD
+    const events = {
+      onData: (chunk: string) => handleData(chunk),
+      onClose: (reason?: string, detail?: string) => handleClose(reason, detail),
+    }
+    const t: Transport =
+      kind === 'simulator'
+        ? new SimulatorTransport(events)
+        : kind === 'ble'
+          ? new BleTransport(events, { device: opts.device, os: env.os })
+          : new WebSerialTransport(kind, events, {
+              mode: opts.mode,
+              baudRate: baud,
+              port: opts.port,
+              bluetoothFilters: env.hasSerialBluetooth,
+              os: env.os,
+            })
+    store().set({ status: 'connecting', transportKind: kind })
+    pendingHello = null
+    try {
+      await t.connect()
+    } catch (err) {
+      pendingHello = null
+      store().set({ status: 'disconnected', transportKind: null })
+      const e =
+        err instanceof TransportError
+          ? err
+          : new TransportError('No se pudo conectar con el carrito.', 'unknown', undefined, errorText(err))
+      const text = e.hint ? `${e.message} ${e.hint}` : e.message
+      consoleLog.add(e.code === 'cancelled' ? 'info' : 'err', e.detail ? `${text} (navegador: ${e.detail})` : text)
+      if (!opts.silent) store().toast(e.code === 'cancelled' ? 'info' : 'error', text)
+      return e
+    }
+    transport = t
+    parser.reset()
+    telemetry.reset()
+    autoPings.clear()
+    lastFrameAt = performance.now()
+    // Nada del enlace anterior: sin estado ni batería hasta que llegue la primera trama
+    store().set({
+      status: 'connected',
+      deviceLabel: t.label,
+      params: null,
+      draft: null,
+      pendingKeys: [],
+      laps: [],
+      rateMax: null,
+      carState: 'STOP',
+      vbat: 0,
+      lastRunMs: null,
+    })
+    const baudNote = kind === 'serial' ? ` a ${baud} baud` : ''
+    consoleLog.add('info', `Conectado a ${t.label}${baudNote}`)
+    const hello = pendingHello
+    pendingHello = null
+    const text = hello ? `Conectado a ${t.label}. ${hello}` : `Conectado a ${t.label}`
+    connectToast = hello ? null : { id: store().toast('success', text), label: t.label, at: performance.now() }
+    if (hello) store().toast('success', text)
+    startWatch(kind, env.os, baud)
+    void send(cmd.get())
+    pingTimer = setInterval(sendAutoPing, 1000)
+    return null
+  } finally {
+    connecting = false
   }
-  transport = t
-  parser.reset()
-  telemetry.reset()
-  lastFrameAt = performance.now()
-  store().set({ status: 'connected', deviceLabel: t.label, params: null, draft: null, pendingKeys: [], laps: [], rateMax: null })
-  consoleLog.add('info', `Conectado a ${t.label}`)
-  store().toast('success', `Conectado a ${t.label}`)
-  void send(cmd.get())
-  pingTimer = setInterval(() => void send(cmd.ping(Math.round(performance.now())), false), 1000)
+}
+
+// -------------------------------------------------------------- dispositivos recordados
+export interface RememberedDevice {
+  id: string
+  label: string
+  kind: 'bluetooth' | 'serial' | 'ble'
+  /** El último puerto con el que se conectó en este navegador */
+  last?: boolean
+  port?: SerialPort
+  device?: BluetoothDevice
+}
+
+/** Puertos y dispositivos que el navegador ya autorizó (sin selector) */
+export async function listRemembered(): Promise<RememberedDevice[]> {
+  const env = detectEnv()
+  const [ports, devices] = await Promise.all([listKnownPorts(env.os), listKnownBleDevices()])
+  return [
+    ...ports.map((p, i) => ({
+      id: `serial-${i}`,
+      label: p.label,
+      kind: p.bluetooth ? ('bluetooth' as const) : ('serial' as const),
+      last: p.last,
+      port: p.port,
+    })),
+    ...devices.map((d) => ({ id: `ble-${d.id}`, label: `${d.name?.trim() || 'Módulo'} · BLE`, kind: 'ble' as const, device: d })),
+  ]
+}
+
+export function connectRemembered(d: RememberedDevice, opts: Omit<ConnectOptions, 'port' | 'device'> = {}) {
+  return connect(d.kind, { ...opts, port: d.port, device: d.device })
+}
+
+/** Reconecta con un clic al último dispositivo usado (si no, prefiere un puerto Bluetooth) */
+export async function reconnectLast(opts: Omit<ConnectOptions, 'port' | 'device'> = {}): Promise<TransportError | null> {
+  const list = await listRemembered()
+  const first = list.find((d) => d.last) ?? list.find((d) => d.kind === 'bluetooth') ?? list[0]
+  if (!first) return new TransportError('No hay dispositivos autorizados todavía.', 'no-devices')
+  return connectRemembered(first, opts)
+}
+
+/** Quita el permiso guardado del navegador para ese dispositivo */
+export async function forgetRemembered(d: RememberedDevice) {
+  try {
+    await (d.port?.forget?.() ?? d.device?.forget?.())
+  } catch {
+    /* el navegador no lo permite: no pasa nada */
+  }
 }
 
 export async function disconnect() {
@@ -59,14 +229,40 @@ export async function disconnect() {
   await t.disconnect()
 }
 
-function handleClose(reason?: string) {
+function handleClose(reason?: string, detail?: string) {
   if (pingTimer) clearInterval(pingTimer)
   pingTimer = null
+  autoPings.clear()
+  connectToast = null
+  stopWatch()
+  dismissNoData()
   transport = null
+  // Al reconectar con el carrito ya corriendo, el inicio de carrera debe detectarse de nuevo
+  prevState = 'STOP'
   if (store().recording) void stopRecording()
-  store().set({ status: 'disconnected', transportKind: null, hz: 0, latencyMs: null, runStartedAt: null })
-  consoleLog.add(reason ? 'err' : 'info', reason ?? 'Desconectado')
+  const { runStartedAt } = store()
+  // Estado y batería se borran: al reconectar sin tramas no deben quedar los del enlace anterior
+  store().set({
+    status: 'disconnected',
+    transportKind: null,
+    hz: 0,
+    latencyMs: null,
+    runStartedAt: null,
+    carState: 'STOP',
+    vbat: 0,
+    ...(runStartedAt ? { lastRunMs: Math.round(performance.now() - runStartedAt) } : {}),
+  })
+  // El texto original del navegador (en inglés) solo va a la consola
+  consoleLog.add(reason ? 'err' : 'info', reason ? (detail ? `${reason} (navegador: ${detail})` : reason) : 'Desconectado')
   if (reason) store().toast('error', reason)
+}
+
+function sendAutoPing() {
+  const now = performance.now()
+  const token = Math.round(now)
+  for (const [k, at] of autoPings) if (now - at > 5000) autoPings.delete(k)
+  autoPings.set(token, now)
+  void send(cmd.ping(token), false)
 }
 
 export async function send(text: string, log = true): Promise<boolean> {
@@ -90,14 +286,22 @@ export function isConnected() {
 
 // -------------------------------------------------------------- recepción
 function handleData(chunk: string) {
+  rx.bytes += chunk.length
   for (const r of parser.push(chunk)) {
     if (!r.ok) {
+      rx.invalid++
       consoleLog.add('err', `${r.raw}  ← ${r.reason}`)
       continue
     }
+    rx.valid++
+    if (useLinkHealth.getState().noData) {
+      dismissNoData()
+      consoleLog.add('info', 'Ya llegan tramas válidas')
+    }
     lastFrameAt = performance.now()
     const f = r.frame
-    if (f.type !== 'O') consoleLog.add('in', r.raw, f.type === 'T')
+    // Los $O de los pings automáticos no se muestran; los de un PING manual sí
+    if (f.type !== 'O' || !autoPings.has(f.token)) consoleLog.add('in', r.raw, f.type === 'T')
     handleFrame(f)
   }
 }
@@ -109,14 +313,17 @@ function handleFrame(f: Frame) {
       telemetry.pushFrame(f)
       return
     case 'P': {
+      gotParams = true
       const { rmax, ...values } = f.values
       if (rmax !== undefined) s.set({ rateMax: rmax })
       if (!Object.keys(values).length) return
       const params = { ...(s.params ?? {}), ...values }
-      // Conserva lo que el usuario está editando y aún no envía
+      // Conserva lo que el usuario está editando y aún no envía, salvo justo
+      // después de Leer, Recargar o Valores de fábrica: ahí manda el carrito
+      const force = performance.now() < overwriteDraftUntil
       const draft = { ...(s.draft ?? {}) }
       for (const [k, v] of Object.entries(values)) {
-        const editing = s.draft && s.params && s.draft[k] !== s.params[k] && !s.pendingKeys.includes(k)
+        const editing = !force && s.draft && s.params && s.draft[k] !== s.params[k] && !s.pendingKeys.includes(k)
         if (!editing) draft[k] = v
       }
       s.set({ params, draft })
@@ -136,17 +343,30 @@ function handleFrame(f: Frame) {
     case 'E':
       s.toast('error', `Carrito: ${f.message}`)
       return
-    case 'L':
+    case 'L': {
       if (f.message.startsWith('LAP')) {
         const ms = Number(f.message.split(',')[1])
         if (Number.isFinite(ms)) addLap(ms, 'auto')
         return
       }
+      // El saludo del carrito justo al conectar se une al aviso de conexión
+      if (s.status === 'connecting') {
+        pendingHello = f.message
+        return
+      }
+      const c = connectToast
+      connectToast = null
+      if (c && performance.now() - c.at < 3000 && s.updateToast(c.id, `Conectado a ${c.label}. ${f.message}`)) return
       s.toast('info', f.message)
       return
-    case 'O':
-      s.set({ latencyMs: Math.max(0, Math.round(performance.now() - f.token)) })
+    }
+    case 'O': {
+      const sentAt = autoPings.get(f.token)
+      if (sentAt === undefined) return
+      autoPings.delete(f.token)
+      s.set({ latencyMs: Math.max(0, Math.round(performance.now() - sentAt)) })
       return
+    }
   }
 }
 
@@ -166,13 +386,20 @@ export function markLap() {
 
 // Detecta inicio/fin de carrera a partir del estado reportado
 telemetry.subscribe((sample) => {
+  // En una reproducción las muestras vienen de la grabación: no hay carrera en vivo que cronometrar
+  if (store().replay) {
+    prevState = 'STOP'
+    return
+  }
   const running = RUNNING_STATES.includes(sample.state)
   const wasRunning = RUNNING_STATES.includes(prevState)
   if (running && !wasRunning) {
     lapBoundary = performance.now()
-    store().set({ runStartedAt: performance.now() })
+    store().set({ runStartedAt: performance.now(), lastRunMs: null })
   } else if (!running && wasRunning) {
-    store().set({ runStartedAt: null })
+    // El cronómetro conserva el tiempo final hasta el siguiente Start
+    const started = store().runStartedAt
+    store().set({ runStartedAt: null, lastRunMs: started ? Math.round(performance.now() - started) : null })
   }
   prevState = sample.state
 })
@@ -192,13 +419,19 @@ setInterval(() => {
 }, 250)
 
 // -------------------------------------------------------------- acciones
+/** Lo siguiente que mande el carrito reemplaza lo editado sin enviar */
+function readBack(text: string) {
+  overwriteDraftUntil = performance.now() + 2000
+  return send(text)
+}
+
 export const actions = {
   start: (delayMs = 0) => send(cmd.start(delayMs)),
   stop: () => send(cmd.stop()),
   save: () => send(cmd.save()),
-  load: () => send(cmd.load()),
-  defaults: () => send(cmd.defaults()),
-  refresh: () => send(cmd.get()),
+  load: () => readBack(cmd.load()),
+  defaults: () => readBack(cmd.defaults()),
+  refresh: () => readBack(cmd.get()),
   motorTest: (l: number, r: number) => send(cmd.motors(l, r)),
   async setParam(key: string, value: number) {
     const s = store()

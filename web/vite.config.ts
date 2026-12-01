@@ -8,7 +8,8 @@ export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss()],
   build: {
-    chunkSizeWarningLimit: 2000,
+    // three.js + drei van aparte (CarScene, ~1 MB, carga diferida); el resto ~0.7 MB
+    chunkSizeWarningLimit: 1100,
   },
   test: {
     environment: 'node',

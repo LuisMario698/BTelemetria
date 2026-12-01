@@ -30,6 +30,8 @@ Estilo de **instrumento de ingeniería**: sobrio, formal y legible. Debe parecer
 | `warn` | `#d6a03a` | advertencias, línea perdida |
 | `bad` | `#e5534b` | error, paro |
 
+Derivados solo para estados de los controles (también en `@theme`): `on-accent` (texto sobre `accent` o `bad` relleno), `accent-hover`, `bad-hover`, `bad-text` (texto `bad` sobre su fondo al 12 %) y `surface-3` (hover sobre `surface-2`). No se usan colores hex sueltos en las clases.
+
 Las series de gráficas usan la paleta del skill `dataviz`, nunca los colores de estado.
 
 ## Tipografía

@@ -1,39 +1,62 @@
-import { useTelemetry } from '../../hooks/useTelemetry'
-import { POS_CENTER, POS_MAX } from '../../lib/protocol/frames'
+import { useLiveSample } from '../../hooks/useLive'
+import { POS_MAX, SENSOR_COUNT, SENSOR_NAMES } from '../../lib/protocol/frames'
+import { Badge } from '../layout/Controls'
+import { fmtNum } from './chartKit'
+import { SERIES_COLOR } from './palette'
 
-/** Posición de la línea respecto al centro de la regleta. */
+/** Error de la línea (pos − 3500) y su lugar en la regleta D8…D1. */
 export function LinePositionGauge() {
-  const t = useTelemetry(30)
-  const pos = t?.pos ?? POS_CENTER
-  const err = t?.err ?? 0
-  const pct = (pos / POS_MAX) * 100
-  const lost = t?.state === 'LOST'
+  const t = useLiveSample()
+  const lost = t?.state === 'LOST' || t?.state === 'HALT'
+  const err = t?.err
+  const side = err === undefined ? '' : Math.abs(err) < 150 ? 'centrada' : err < 0 ? 'a la izquierda' : 'a la derecha'
   return (
-    <div>
-      <div className="flex items-baseline justify-between">
-        <span className="label">Error de línea</span>
-        <span className={`num text-2xl font-bold ${Math.abs(err) > 2500 ? 'text-pcb-soft' : 'text-ink-100'}`}>
-          {err > 0 ? '+' : ''}
-          {err}
+    <div className="flex h-full min-h-0 flex-col justify-center gap-3">
+      <div className="flex items-baseline gap-2">
+        <span className={`num text-[28px] leading-8 font-semibold ${t ? 'text-fg' : 'text-fg-3'}`}>
+          {err === undefined ? '—' : fmtNum(err)}
+        </span>
+        <span className="text-[12px] text-fg-3">pos.</span>
+        <span className="ml-auto">
+          {lost ? (
+            <Badge tone="warn" dot>
+              Línea perdida
+            </Badge>
+          ) : (
+            <span className="text-[12px] text-fg-2">{side ? `Línea ${side}` : ''}</span>
+          )}
         </span>
       </div>
-      <div className="relative mt-2 h-8 rounded-lg bg-white/[0.04]">
-        {/* marcas */}
-        {Array.from({ length: 8 }, (_, i) => (
-          <div key={i} className="absolute top-1 bottom-1 w-px bg-white/10" style={{ left: `${(i / 7) * 100}%` }} />
-        ))}
-        <div className="absolute top-0 bottom-0 left-1/2 w-0.5 -translate-x-1/2 bg-pcb/70" />
-        <div
-          className={`absolute top-1/2 h-6 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full transition-[left] duration-75 ${
-            lost ? 'bg-warn shadow-[0_0_14px_rgba(251,191,36,0.9)]' : 'bg-tele shadow-[0_0_14px_rgba(34,211,238,0.9)]'
-          }`}
-          style={{ left: `${pct}%` }}
-        />
-      </div>
-      <div className="mt-1 flex justify-between text-[10px] text-ink-400">
-        <span>← izquierda</span>
-        <span className="num">pos {pos}</span>
-        <span>derecha →</span>
+      <div>
+        <div className="relative h-5 rounded-[3px] border border-border bg-surface-2">
+          {Array.from({ length: SENSOR_COUNT }, (_, i) => (
+            <div key={i} className="absolute top-1 bottom-1 w-px bg-border-strong" style={{ left: `${(i / (SENSOR_COUNT - 1)) * 100}%` }} />
+          ))}
+          <div className="absolute -top-px -bottom-px left-1/2 w-px bg-fg-3" />
+          {t && (
+            <div
+              className="absolute -top-0.5 -bottom-0.5 w-[3px] -translate-x-1/2 rounded-[1px]"
+              style={{ left: `${(t.pos / POS_MAX) * 100}%`, background: lost ? 'var(--color-warn)' : SERIES_COLOR.error }}
+            />
+          )}
+        </div>
+        {/* D8 y D1 se alinean a los extremos para no salirse de la pista; si la
+            pista es angosta solo quedan los extremos y los dos centrales */}
+        <div className="@container relative mt-1 h-4" aria-hidden>
+          {SENSOR_NAMES.map((n, i) => {
+            const edge = i === 0 ? 'translate-x-0' : i === SENSOR_COUNT - 1 ? '-translate-x-full' : '-translate-x-1/2'
+            const inner = i === 1 || i === 2 || i === 5 || i === 6
+            return (
+              <span
+                key={n}
+                className={`absolute ${edge} text-[11px] leading-4 text-fg-3 ${inner ? '@max-[230px]:hidden' : ''}`}
+                style={{ left: `${(i / (SENSOR_COUNT - 1)) * 100}%` }}
+              >
+                {n}
+              </span>
+            )
+          })}
+        </div>
       </div>
     </div>
   )

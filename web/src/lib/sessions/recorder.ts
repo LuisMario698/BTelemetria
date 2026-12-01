@@ -4,6 +4,11 @@ import { computeStats, saveSession } from './db'
 
 const MAX_SAMPLES = 100 * 60 * 15 // 15 min a 100 Hz
 
+/** Nombre automático de una carrera: su fecha y hora */
+export function autoSessionName(createdAt: number) {
+  return `Carrera ${new Date(createdAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })}`
+}
+
 let samples: Sample[] = []
 let unsubscribe: (() => void) | null = null
 let t0 = 0
@@ -33,7 +38,7 @@ export async function stopRecording(): Promise<number | null> {
   }
   const laps = store.laps.slice(lapsAtStart)
   const createdAt = Date.now()
-  const name = `Carrera ${new Date(createdAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })}`
+  const name = autoSessionName(createdAt)
   const id = await saveSession(
     {
       name,

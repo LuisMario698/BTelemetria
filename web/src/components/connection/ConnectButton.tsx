@@ -1,108 +1,99 @@
-import { AnimatePresence, motion } from 'framer-motion'
-import { useEffect, useRef, useState } from 'react'
-import { connect, disconnect } from '../../lib/link'
-import type { TransportKind } from '../../lib/transport/Transport'
-import { isWebSerialSupported } from '../../lib/transport/WebSerialTransport'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { useCallback, useRef, useState } from 'react'
+import { disconnect, dismissNoData, useLinkHealth } from '../../lib/link'
+import type { NoDataDiagnosis } from '../../lib/transport/health'
 import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../layout/Button'
-import { IconBluetooth, IconCpu, IconPlug, IconUsb } from '../layout/Icons'
+import { ConnectDialog } from './ConnectDialog'
+import { IconAlert, IconBluetooth, IconClose, IconUnplug } from './icons'
 
-const OPTIONS: { kind: TransportKind; title: string; desc: string; icon: typeof IconBluetooth }[] = [
-  {
-    kind: 'bluetooth',
-    title: 'Bluetooth (HC-05)',
-    desc: 'Directo por RFCOMM/SPP. Empareja el HC-05 en Windows primero (PIN 1234).',
-    icon: IconBluetooth,
-  },
-  {
-    kind: 'serial',
-    title: 'Puerto COM / USB',
-    desc: 'El COM virtual del HC-05 emparejado o el cable USB del Nano.',
-    icon: IconUsb,
-  },
-  {
-    kind: 'simulator',
-    title: 'Simulador',
-    desc: 'Carrito virtual en una pista, para probar sin hardware.',
-    icon: IconCpu,
-  },
-]
-
+/**
+ * Botón de la barra superior: abre el diálogo de conexión o desconecta.
+ * Mientras el tablero muestra la franja "Conectar el carrito" (la acción
+ * primaria), este botón es secundario para no duplicar el llamado.
+ */
 export function ConnectButton() {
   const status = useAppStore((s) => s.status)
+  const calloutVisible = useAppStore((s) => s.view === 'dashboard' && !s.replay && s.status !== 'connected')
+  const noData = useLinkHealth((s) => s.noData)
   const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
-  const supported = isWebSerialSupported()
+  const wrapRef = useRef<HTMLSpanElement>(null)
 
-  useEffect(() => {
-    if (!open) return
-    const close = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false)
-    }
-    window.addEventListener('pointerdown', close)
-    return () => window.removeEventListener('pointerdown', close)
-  }, [open])
-
-  if (status === 'connected') {
-    return (
-      <Button variant="outline" onClick={() => void disconnect()} icon={<IconPlug />}>
-        Desconectar
-      </Button>
-    )
-  }
+  // Al cerrar el diálogo, el foco regresa al botón que lo abrió
+  const close = useCallback(() => {
+    setOpen(false)
+    requestAnimationFrame(() => wrapRef.current?.querySelector('button')?.focus())
+  }, [])
 
   return (
-    <div ref={ref} className="relative">
-      <Button
-        variant="primary"
-        onClick={() => setOpen((o) => !o)}
-        disabled={status === 'connecting'}
-        icon={<IconBluetooth />}
-        aria-expanded={open}
-      >
-        {status === 'connecting' ? 'Conectando…' : 'Conectar'}
-      </Button>
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            initial={{ opacity: 0, y: -6, rotateX: -12 }}
-            animate={{ opacity: 1, y: 0, rotateX: 0 }}
-            exit={{ opacity: 0, y: -6, rotateX: -12 }}
-            transition={{ duration: 0.16 }}
-            style={{ transformOrigin: 'top right', transformPerspective: 800 }}
-            className="glass absolute right-0 z-50 mt-2 w-80 rounded-xl p-1.5"
-          >
-            {OPTIONS.map((o) => {
-              const disabled = o.kind !== 'simulator' && !supported
-              return (
-                <button
-                  key={o.kind}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => {
-                    setOpen(false)
-                    void connect(o.kind)
-                  }}
-                  className="flex w-full items-start gap-3 rounded-lg p-2.5 text-left transition hover:bg-white/[0.06] disabled:opacity-40"
-                >
-                  <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-tele/10 text-tele">
-                    <o.icon />
-                  </span>
-                  <span>
-                    <span className="block text-sm font-semibold">{o.title}</span>
-                    <span className="block text-xs leading-snug text-ink-400">{o.desc}</span>
-                  </span>
-                </button>
-              )
-            })}
-            {!supported && (
-              <p className="px-2.5 pt-1 pb-2 text-xs text-warn">
-                Tu navegador no tiene Web Serial. Abre esta página en Chrome o Edge de escritorio.
-              </p>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+    <span ref={wrapRef} className="relative inline-flex">
+      {/* Cada rama con su key: al desconectar se monta otro botón y el foco no
+          queda en "Conectar" (si no, Espacio, el reflejo de paro, abriría el diálogo) */}
+      {status === 'connected' ? (
+        <Button key="disconnect" variant="secondary" onClick={() => void disconnect()} icon={<IconUnplug />}>
+          Desconectar
+        </Button>
+      ) : (
+        <Button
+          key="connect"
+          variant={calloutVisible ? 'secondary' : 'primary'}
+          onClick={() => setOpen(true)}
+          disabled={status === 'connecting' && !open}
+          icon={<IconBluetooth />}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+        >
+          {status === 'connecting' ? 'Conectando…' : 'Conectar'}
+        </Button>
+      )}
+      <AnimatePresence>{status === 'connected' && noData && <NoDataAlert key="nodata" diagnosis={noData} />}</AnimatePresence>
+      <ConnectDialog open={open} onClose={close} />
+    </span>
+  )
+}
+
+/** Aviso bajo el botón: conectado, pero sin tramas válidas */
+function NoDataAlert({ diagnosis }: { diagnosis: NoDataDiagnosis }) {
+  const reduce = useReducedMotion()
+  return (
+    <motion.div
+      role="alert"
+      initial={{ opacity: 0, y: reduce ? 0 : -4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.18, ease: 'easeOut' }}
+      className="absolute top-full right-0 z-50 mt-2 w-[min(380px,calc(100vw-32px))] rounded-md border border-warn/40 bg-surface p-3 font-sans text-[12px] text-fg-2"
+    >
+      <div className="flex items-start gap-2">
+        <IconAlert className="mt-0.5 shrink-0 text-warn" />
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-semibold text-fg">{diagnosis.title}</div>
+          <p className="mt-0.5">Causas probables, de la más común a la menos:</p>
+        </div>
+        <button
+          type="button"
+          onClick={dismissNoData}
+          aria-label="Ocultar aviso"
+          className="-mt-1 -mr-1 grid h-6 w-6 shrink-0 place-items-center rounded-md text-fg-3 hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <IconClose width={14} height={14} />
+        </button>
+      </div>
+      <ol className="mt-2 space-y-1.5 pl-6">
+        {diagnosis.causes.map((c, i) => (
+          <li key={i} className="list-decimal leading-relaxed marker:font-mono marker:text-fg-3">
+            {c}
+          </li>
+        ))}
+      </ol>
+      <div className="mt-3 flex justify-end gap-2">
+        <Button size="sm" variant="ghost" onClick={dismissNoData}>
+          Ocultar
+        </Button>
+        <Button size="sm" variant="secondary" onClick={() => void disconnect()}>
+          Desconectar
+        </Button>
+      </div>
+    </motion.div>
   )
 }

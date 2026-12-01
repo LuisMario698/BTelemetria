@@ -1,11 +1,10 @@
-import { AnimatePresence, motion } from 'framer-motion'
+import { MotionConfig, motion } from 'framer-motion'
 import { useMemo } from 'react'
 import { SensorsView } from './components/calibration/SensorsView'
 import { SerialConsole } from './components/console/SerialConsole'
 import { Dashboard } from './components/Dashboard'
 import { Toasts } from './components/layout/Toasts'
 import { TopBar } from './components/layout/TopBar'
-import { CarScene } from './components/scene/CarScene'
 import { SessionsView } from './components/sessions/SessionsView'
 import { useHotkeys } from './hooks/useHotkeys'
 import { actions, isConnected, markLap } from './lib/link'
@@ -17,13 +16,18 @@ export default function App() {
 
   const hotkeys = useMemo(
     () => ({
+      // Paro de emergencia: tiene prioridad sobre el botón enfocado mientras hay conexión
       Space: () => {
-        if (isConnected()) void actions.stop()
+        if (!isConnected()) return false
+        void actions.stop()
       },
-      l: () => markLap(),
+      l: () => {
+        if (useAppStore.getState().replay) return false
+        markLap()
+      },
       r: () => {
         const s = useAppStore.getState()
-        if (s.status !== 'connected' || s.replay) return
+        if (s.status !== 'connected' || s.replay) return false
         if (s.recording) void stopRecording()
         else startRecording()
       },
@@ -33,28 +37,25 @@ export default function App() {
   useHotkeys(hotkeys)
 
   return (
-    <div className="relative flex h-full flex-col">
-      <CarScene dimmed={view !== 'dashboard'} />
-      <TopBar />
-      <main className="relative z-10 min-h-0 flex-1">
-        <AnimatePresence mode="wait">
+    <MotionConfig reducedMotion="user">
+      <div className="flex h-full flex-col bg-bg text-fg">
+        <TopBar />
+        <main className="scroll-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
           <motion.div
             key={view}
             className="h-full"
-            initial={{ opacity: 0, y: 12, rotateX: 4 }}
-            animate={{ opacity: 1, y: 0, rotateX: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.22 }}
-            style={{ transformPerspective: 1400 }}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.15, ease: 'easeOut' }}
           >
             {view === 'dashboard' && <Dashboard />}
             {view === 'sessions' && <SessionsView />}
             {view === 'calibration' && <SensorsView />}
             {view === 'console' && <SerialConsole />}
           </motion.div>
-        </AnimatePresence>
-      </main>
-      <Toasts />
-    </div>
+        </main>
+        <Toasts />
+      </div>
+    </MotionConfig>
   )
 }

@@ -17,33 +17,24 @@
   --color-ok: #46b07c;
   --color-warn: #d6a03a;
   --color-bad: #e5534b;
-}
 
-@theme {
-  /* LEGADO: eliminar cuando ningún componente los use */
-    
-  --color-ink-950: #05070a;
-  --color-ink-900: #0a0d12;
-  --color-ink-800: #11161e;
-  --color-ink-700: #1a212c;
-  --color-ink-600: #263040;
-  --color-ink-400: #6b7a90;
-  --color-ink-300: #93a1b5;
-  --color-ink-100: #e6edf6;
-
-  --color-pcb: #e53935;
-  --color-pcb-soft: #ff6b5e;
-  --color-tele: #22d3ee;
-  --color-tele-soft: #7ee8fa;
-  --color-gold: #e0b25a;
+  /* Derivados (estados de los controles; no son colores nuevos del sistema) */
+  --color-on-accent: #0b0d10; /* texto sobre accent o bad relleno */
+  --color-accent-hover: #74acf8;
+  --color-bad-hover: #ec6a63;
+  --color-bad-text: #ee6b64; /* bad sobre fondos oscuros al 12 %: un poco más claro para el contraste */
+  --color-surface-3: #222731; /* hover sobre surface-2 */
 }
 
 :root {
   color-scheme: dark;
-  background: var(--color-ink-950);
-  color: var(--color-ink-100);
+  background: var(--color-bg);
+  color: var(--color-fg);
   font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 html,
@@ -55,22 +46,17 @@ body,
 body {
   margin: 0;
   overflow: hidden;
-  background:
-    radial-gradient(1200px 700px at 50% 35%, rgba(34, 211, 238, 0.07), transparent 60%),
-    radial-gradient(900px 600px at 80% 110%, rgba(229, 57, 53, 0.09), transparent 60%),
-    var(--color-ink-950);
+  background: var(--color-bg);
 }
 
-/* Panel de vidrio */
-.glass {
-  background: linear-gradient(160deg, rgba(26, 33, 44, 0.72), rgba(10, 13, 18, 0.62));
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.06) inset,
-    0 20px 50px -20px rgba(0, 0, 0, 0.8),
-    0 0 0 1px rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
+::selection {
+  background: rgb(91 156 246 / 0.35);
+}
+
+/* Foco de teclado visible en todos los controles */
+:where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 .num {
@@ -78,75 +64,125 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.label {
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--color-ink-400);
-  font-weight: 600;
-}
-
-/* Sliders */
+/* ------------------------------------------------------------------ sliders */
 input[type='range'].slider {
   appearance: none;
-  height: 6px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--color-tele) var(--fill, 50%), rgba(255, 255, 255, 0.08) var(--fill, 50%));
-  outline: none;
+  -webkit-appearance: none;
+  display: block;
+  height: 14px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  --fill: 0%;
+  --fill-color: var(--color-accent);
+}
+input[type='range'].slider:disabled {
+  cursor: not-allowed;
+  --fill-color: var(--color-fg-3);
+}
+input[type='range'].slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--fill-color) 0 var(--fill),
+    var(--color-surface-2) var(--fill) 100%
+  );
+  box-shadow: inset 0 0 0 1px var(--color-border);
+}
+input[type='range'].slider::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--color-surface-2);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+}
+input[type='range'].slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--fill-color);
 }
 input[type='range'].slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow:
-    0 0 0 4px rgba(34, 211, 238, 0.25),
-    0 2px 8px rgba(0, 0, 0, 0.6);
-  cursor: pointer;
+  background: #f4f5f7;
+  border: 1px solid var(--color-bg);
 }
 input[type='range'].slider::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border: 0;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.25);
+  background: #f4f5f7;
+  border: 1px solid var(--color-bg);
+}
+input[type='range'].slider:disabled::-webkit-slider-thumb {
+  background: var(--color-fg-3);
+}
+input[type='range'].slider:disabled::-moz-range-thumb {
+  background: var(--color-fg-3);
+}
+/* Sin valor (sin conexión): solo la pista */
+input[type='range'].slider[data-empty='true']::-webkit-slider-thumb {
+  visibility: hidden;
+}
+input[type='range'].slider[data-empty='true']::-moz-range-thumb {
+  visibility: hidden;
+}
+input[type='range'].slider:focus-visible {
+  outline-offset: 3px;
 }
 
-/* Scrollbars */
+/* ------------------------------------------------------------- scrollbars */
 .scroll-thin {
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
+  scrollbar-color: #48505c transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: #48505c;
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
 }
 
-/* uPlot en modo oscuro */
+/* ------------------------------------------------------------------ uPlot */
 .uplot {
   font-family: var(--font-mono);
+  line-height: 1.2;
 }
 .u-legend {
-  font-size: 11px;
-  color: var(--color-ink-300);
+  display: none;
 }
-.u-legend .u-marker {
-  border-radius: 2px;
+.u-hz .u-cursor-x,
+.u-vt .u-cursor-y {
+  border-right: 1px solid var(--color-border-strong);
 }
-
-@keyframes rec-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
+.u-hz .u-cursor-y,
+.u-vt .u-cursor-x {
+  border-bottom: 1px solid var(--color-border-strong);
 }
-.rec-dot {
-  animation: rec-pulse 1s ease-in-out infinite;
+.u-select {
+  background: rgb(255 255 255 / 0.04);
 }
 
+/* ------------------------------------------------------------ movimiento */
 @media (prefers-reduced-motion: reduce) {
-  .rec-dot {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

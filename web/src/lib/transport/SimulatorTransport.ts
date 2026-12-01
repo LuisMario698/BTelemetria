@@ -22,6 +22,12 @@ const FINISH_HALF = 0.012 // m: la meta es una franja de 2.4 cm
 const FINISH_REACH = 0.12 // m a cada lado de la línea
 const LAP_MIN_MS = 1500
 const RATE_MAX = 50
+/** LiPo 2S: arranca casi llena, baja poco a poco y cae un poco con carga (mV) */
+const VBAT_START = 7950
+const VBAT_MIN = 6900
+const VBAT_IDLE_DRAIN = 0.4 // mV/s en reposo (Nano + sensores)
+const VBAT_RUN_DRAIN = 4 // mV/s extra con los motores a tope
+const VBAT_SAG = 260 // mV de caída con los dos motores a 255
 
 interface Vec {
   x: number
@@ -81,6 +87,9 @@ export class SimulatorTransport implements Transport {
   private motorTest = { l: 0, r: 0 }
   private lastMark = 0
   private prevMark = false
+  /** Voltaje en reposo de la LiPo (mV) y lectura filtrada como la del firmware */
+  private vRest = VBAT_START
+  private vbat = VBAT_START
 
   constructor(events: TransportEvents) {
     this.events = events
@@ -233,6 +242,15 @@ export class SimulatorTransport implements Transport {
       ctl.control(this.now)
     }
     this.drive(ctl.pwmIzq, ctl.pwmDer)
+    this.drainBattery(ctl.pwmIzq, ctl.pwmDer)
+  }
+
+  /** Descarga lenta y caída de voltaje con carga; el firmware promedia (7/8) igual */
+  private drainBattery(pwmL: number, pwmR: number) {
+    const load = (Math.abs(pwmL) + Math.abs(pwmR)) / 510
+    this.vRest = Math.max(VBAT_MIN, this.vRest - (VBAT_IDLE_DRAIN + VBAT_RUN_DRAIN * load) * DT)
+    const measured = this.vRest - VBAT_SAG * load
+    this.vbat += (measured - this.vbat) * Math.min(1, DT / 0.25)
   }
 
   private drive(pwmL: number, pwmR: number) {
@@ -305,7 +323,7 @@ export class SimulatorTransport implements Transport {
       c.pwmDer,
       Math.trunc(c.velActual),
       c.contrasteActual,
-      0,
+      Math.round(this.vbat + (Math.random() - 0.5) * 6),
       c.stateIndex(),
     ].join(',')
   }

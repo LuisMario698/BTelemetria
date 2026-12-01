@@ -25,6 +25,8 @@ export interface ReplayState {
   speed: number
   position: number // s
   duration: number // s
+  /** Tramas por segundo de la grabación */
+  rate: number
 }
 
 interface AppState {
@@ -48,6 +50,8 @@ interface AppState {
   recordStartedAt: number | null
   laps: Lap[]
   runStartedAt: number | null
+  /** Tiempo de la última carrera terminada (se muestra hasta el siguiente Start) */
+  lastRunMs: number | null
   replay: ReplayState | null
   toasts: Toast[]
 
@@ -55,7 +59,10 @@ interface AppState {
   set: (partial: Partial<AppState>) => void
   setDraft: (key: string, value: number) => void
   applyDraft: (values: Params) => void
-  toast: (kind: Toast['kind'], text: string) => void
+  /** Muestra un aviso y devuelve su id */
+  toast: (kind: Toast['kind'], text: string) => number
+  /** Cambia el texto de un aviso visible; false si ya se cerró */
+  updateToast: (id: number, text: string) => boolean
   dismissToast: (id: number) => void
 }
 
@@ -78,6 +85,7 @@ export const useAppStore = create<AppState>((set) => ({
   recordStartedAt: null,
   laps: [],
   runStartedAt: null,
+  lastRunMs: null,
   replay: null,
   toasts: [],
 
@@ -87,8 +95,20 @@ export const useAppStore = create<AppState>((set) => ({
   applyDraft: (values) => set((s) => (s.draft ? { draft: { ...s.draft, ...values } } : {})),
   toast: (kind, text) => {
     const id = toastId++
-    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, text }] }))
+    set((s) => ({ toasts: [...s.toasts.slice(-2), { id, kind, text }] }))
     setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), kind === 'error' ? 6000 : 3500)
+    return id
+  },
+  updateToast: (id, text) => {
+    let found = false
+    set((s) => ({
+      toasts: s.toasts.map((t) => {
+        if (t.id !== id) return t
+        found = true
+        return { ...t, text }
+      }),
+    }))
+    return found
   },
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 }))

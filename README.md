@@ -35,17 +35,74 @@ BTelemetria/
   - se exportan a CSV o JSON
 - **Sensores**: rango de cada sensor, contraste, prueba de motores y el mapa del cable plano.
 - **Consola**: tramas crudas y envío manual de comandos.
-- **Simulador**: un carrito virtual que corre **la misma lógica v21** del firmware, en una pista con meta, sombras y arrugas. Sirve para probar todo sin el robot.
+- **Simulador**: un carrito virtual que corre **la misma lógica v21** del firmware, en una pista con meta, sombras y arrugas, con una LiPo 2S que se descarga poco a poco. Sirve para probar todo sin el robot.
 
 ## ¿Bluetooth o cable?
 
-**Bluetooth, sin cable.** El HC-05 es Bluetooth Clásico (SPP). Chrome y Edge de escritorio (v117 o más nuevo) lo abren con **Web Serial**. Firefox, Safari y los celulares no tienen Web Serial.
+**Bluetooth, sin cable.** Usa **Chrome o Edge** en Mac, Windows, Linux o Android. **Conectar** abre un diálogo con cuatro opciones, un diagnóstico del navegador y los pasos para tu sistema:
 
-1. Prende el carrito y empareja el HC-05 en Windows: *Configuración → Bluetooth → Agregar dispositivo → HC-05*, PIN `1234` (o `0000`).
-2. En la página: **Conectar → Bluetooth (HC-05)** y elige el módulo.
-3. Si no aparece en la lista, usa **Conectar → Puerto COM / USB** y elige el puerto *"Serie estándar sobre vínculo Bluetooth"* (el COM de salida). Sigue siendo inalámbrico.
+| Opción | Para qué | API |
+|---|---|---|
+| **Bluetooth clásico** | HC-05 / HC-06 directo, sin cables | Web Serial por RFCOMM (Chrome/Edge 117+ en computadora, Chrome 138+ en Android) |
+| **Bluetooth LE** | Módulos BLE: HM-10, AT-09, CC41-A, BT05, JDY-08, HC-08 | Web Bluetooth |
+| **Puerto serie** | Cable USB del Nano, `cu.HC-05` en Mac (o `cu.HC-05-DevB`, `cu.HC-05-SPPDev` o el nombre de tu módulo) o el COM saliente en Windows | Web Serial |
+| **Simulador** | Probar sin el carrito | — |
 
-El cable USB del Nano también funciona con la opción *Puerto COM / USB*. Usa el mismo puerto serie, así que no puedes tener el HC-05 y el USB hablando al mismo tiempo.
+Compatibilidad:
+
+- Safari y todo iPhone/iPad no tienen Web Serial ni Web Bluetooth.
+- Firefox 151+ solo abre puertos serie: no tiene Bluetooth directo ni BLE.
+- Brave trae las dos APIs apagadas: actívalas en `brave://flags` ("Web Serial API" y "Web Bluetooth API") o usa Chrome.
+- Abre la página en su propia pestaña. Dentro de otra página (una vista previa, un iframe) el navegador bloquea el acceso.
+
+### macOS (Chrome o Edge)
+
+1. Prende el carrito. El LED del HC-05 debe parpadear rápido. Si parpadea lento (una vez cada 2 s), está en modo AT: apágalo y préndelo sin tocar el botón del módulo.
+2. *Ajustes del Sistema → Bluetooth*. Espera hasta 30 s a que aparezca **HC-05** en *Dispositivos cercanos* y haz clic en **Conectar**. PIN `1234` (o `0000`). Es normal que luego diga *No conectado*.
+3. *Ajustes del Sistema → Privacidad y seguridad → Bluetooth*: activa **Google Chrome** (o **Microsoft Edge**). Cierra el navegador con ⌘Q y ábrelo de nuevo.
+4. En la página: **Conectar → Bluetooth clásico → Buscar → HC-05**.
+
+Si no aparece:
+
+- Usa **Puerto serie** y elige `cu.HC-05`. Según la versión de macOS y el nombre del módulo puede llamarse `cu.HC-05-DevB`, `cu.HC-05-SPPDev` o el nombre que le pusiste con `AT+NAME`. No elijas `Bluetooth-Incoming-Port` ni `debug-console`. Si no aparece, haz clic en **Conectar** junto al HC-05 en Ajustes del Sistema → Bluetooth y vuelve a buscar.
+- Si funcionaba y dejó de hacerlo después de apagar el carrito: en *Ajustes → Bluetooth*, en HC-05 haz clic en **(i) → Olvidar este dispositivo** (a veces dos veces) y vuelve a emparejarlo.
+- Si **HC-05 nunca aparece en Ajustes** aunque el LED parpadea, tu módulo seguramente es Bluetooth LE. Usa **Bluetooth LE**, sin emparejar.
+
+### Windows 10/11 (Chrome o Edge)
+
+1. Prende el carrito (LED del HC-05 parpadeando rápido).
+2. *Configuración → Bluetooth y dispositivos → Dispositivos*. En Windows 11 pon **Detección de dispositivos Bluetooth** en **Avanzado**; si no, el HC-05 no aparece.
+3. *Agregar dispositivo → Bluetooth → HC-05*, PIN `1234` (o `0000`).
+4. En la página: **Conectar → Bluetooth clásico → Buscar → HC-05**.
+
+Si no aparece: usa **Puerto serie** y elige *"Serie estándar sobre vínculo Bluetooth (COMx)"*, el **saliente**. Para saber cuál es, abre *Más opciones de Bluetooth → Puertos COM*: es el que dice *Saliente* junto a HC-05. El entrante no recibe datos.
+
+### Android (Chrome 138 o más nuevo)
+
+Vincula el HC-05 en *Ajustes → Bluetooth* (PIN `1234`) y usa **Bluetooth clásico**. Un módulo BLE no se vincula: usa **Bluetooth LE**.
+
+### ¿Qué módulo tengo?
+
+La placa ZS-040 (pines STATE, RXD, TXD, GND, VCC, EN) se usa tanto para el HC-05 como para clones BLE. Para saber cuál tienes:
+
+- **El chip de la placa pequeña** (míralo con lupa o con la cámara macro del celular). `BC417`, con un chip de memoria al lado, es HC-05/HC-06 (Bluetooth clásico). `CC2541` es Bluetooth LE (AT-09, HM-10, BT05).
+- **Dónde aparece.** Si sale en los ajustes de Bluetooth de la Mac o de Windows, es clásico. Si solo sale en apps como LightBlue o nRF Connect, con el servicio `FFE0`, es BLE.
+- **El nombre.** Un módulo BLE suele llamarse HMSoft, BT05, MLT-BT05, CC41-A, AT-09 o JDY-08.
+- **El botón.** El HC-05 tiene un botón pequeño junto al pin EN; el HC-06 no tiene botón.
+
+### Reconexión y avisos
+
+- Chrome recuerda el HC-05 que ya autorizaste: el diálogo lo muestra en *Autorizados en este navegador* para reconectar con un clic.
+- Si a los 4 s de conectar no llega ninguna trama válida, la página muestra las causas probables:
+  - el carrito apagado
+  - el firmware sin cargar
+  - el HC-05 mal cableado
+  - la velocidad distinta
+  - el COM entrante en Windows
+
+### Cable USB
+
+El cable USB del Nano funciona con **Puerto serie** a **9600 baud**, igual que `SERIAL_BAUD` en `config.h`. Usa 115200 solo si cambiaste ese valor. Usa el mismo puerto serie que el HC-05, así que no pueden hablar los dos al mismo tiempo. En Bluetooth clásico la velocidad del navegador no importa: la que cuenta es la del HC-05 (ver *Velocidad del Bluetooth*).
 
 ## Correr la página
 
