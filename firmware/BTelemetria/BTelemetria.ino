@@ -56,6 +56,13 @@ struct Ajustes {
 const Ajustes V21 = {0.08, 3.8, 120, 114, 58, 178, 115, 50, 0.25, 16.0, 1150, 150, 0.55, 2.0, 6, 0.5, 0};
 Ajustes aj;
 
+// Lo que se guarda en la EEPROM (ver cargarAjustes / guardarAjustes).
+// OJO: el IDE de Arduino declara todas las funciones justo antes de la primera
+// función del archivo, así que todo tipo que aparezca en los parámetros de una
+// función (como Guardado en sumaDe) debe definirse aquí arriba.
+const uint16_t MAGIA = 0xB721;
+struct Guardado { uint16_t magia; Ajustes aj; uint8_t suma; };
+
 // Tramas por segundo que caben en el enlace (~110 bytes por trama, 10 bits por byte)
 const int RATE_MAX = constrain((long)SERIAL_BAUD / 10 / 110, 2, 50);
 
@@ -286,9 +293,6 @@ void esperarYArrancar() {
 }
 
 // ===== EEPROM =====
-const uint16_t MAGIA = 0xB721;
-struct Guardado { uint16_t magia; Ajustes aj; uint8_t suma; };
-
 uint8_t sumaDe(const Guardado &g) {
   const uint8_t *b = (const uint8_t *)&g;
   uint8_t s = 0;
