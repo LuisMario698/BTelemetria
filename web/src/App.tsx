@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { useMemo } from 'react'
-import { CalibrationView } from './components/calibration/CalibrationView'
+import { SensorsView } from './components/calibration/SensorsView'
 import { SerialConsole } from './components/console/SerialConsole'
 import { Dashboard } from './components/Dashboard'
 import { Toasts } from './components/layout/Toasts'
@@ -49,7 +49,7 @@ export default function App() {
           >
             {view === 'dashboard' && <Dashboard />}
             {view === 'sessions' && <SessionsView />}
-            {view === 'calibration' && <CalibrationView />}
+            {view === 'calibration' && <SensorsView />}
             {view === 'console' && <SerialConsole />}
           </motion.div>
         </AnimatePresence>

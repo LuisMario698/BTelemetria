@@ -10,13 +10,13 @@ export const CAR = {
   boardZ: 1.4,
   barZ: -13.2,
   barY: 0.95,
-  barW: 7.8,
+  barW: 10.2,
   barD: 1.5,
-  sensorSpacing: 0.95,
+  sensorSpacing: 1.2,
 } as const
 
 /** Velocidad máxima estimada (cm/s) con PWM 255 */
-export const V_MAX_CM = 160
+export const V_MAX_CM = 220
 
 export function sensorX(i: number) {
   return (i - 3.5) * CAR.sensorSpacing

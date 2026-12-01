@@ -7,7 +7,7 @@ import { Button } from '../layout/Button'
 import { IconSend, IconTrash } from '../layout/Icons'
 import { TiltCard } from '../layout/TiltCard'
 
-const QUICK = ['GET', 'GETCAL', 'PING,1', 'SAVE', 'LOAD', 'CAL', 'START', 'STOP', 'RATE,20', 'RATE,50']
+const QUICK = ['GET', 'PING,1', 'SAVE', 'LOAD', 'DEF', 'START', 'START,3000', 'STOP', 'RATE,8', 'RATE,20', 'SET,kp,0.08']
 
 const DIR_STYLE: Record<ConsoleLine['dir'], string> = {
   in: 'text-ink-100',

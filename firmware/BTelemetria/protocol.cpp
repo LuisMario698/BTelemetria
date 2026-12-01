@@ -1,6 +1,6 @@
 #include "protocol.h"
 
-static const uint16_t TX_SIZE = 256;
+static const uint16_t TX_SIZE = 320;
 static char tx[TX_SIZE];
 static uint16_t txHead = 0, txTail = 0;
 
@@ -23,8 +23,18 @@ uint32_t protoLastRxMs() { return lastRx; }
 
 bool protoSend(const char *body, bool lowPriority) {
   uint16_t len = strlen(body) + 5; // $ * XX \n
-  uint16_t reserve = lowPriority ? 64 : 0;
-  if (txFree() < len + reserve) return false;
+  if (len > TX_SIZE - 1) return false;
+  if (lowPriority) {
+    // La telemetría se salta si no cabe, dejando lugar para las respuestas
+    if (txFree() < len + 140) return false;
+  } else {
+    // Las respuestas a comandos nunca se pierden: si no caben, espera a que
+    // salgan bytes (solo pasa con ráfagas, p. ej. $GET a 9600 baud)
+    while (txFree() < len) {
+      Serial.write(tx[txTail]);
+      txTail = (txTail + 1) % TX_SIZE;
+    }
+  }
   uint8_t cs = 0;
   txPut('$');
   for (const char *p = body; *p; p++) {

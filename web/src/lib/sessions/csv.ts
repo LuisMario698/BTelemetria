@@ -1,4 +1,4 @@
-import { SENSOR_COUNT } from '../protocol/frames'
+import { SENSOR_NAMES } from '../protocol/frames'
 import type { Sample } from '../telemetry/telemetryStore'
 import type { SessionMeta } from './db'
 
@@ -6,17 +6,19 @@ export function samplesToCsv(samples: Sample[]): string {
   const header = [
     't_s',
     'car_ms',
-    ...Array.from({ length: SENSOR_COUNT }, (_, i) => `s${i}`),
+    ...SENSOR_NAMES,
     'pos',
     'err',
-    'pid',
+    'corr',
     'pwmL',
     'pwmR',
+    'vel',
+    'contraste',
     'vbat_mV',
     'state',
   ]
   const rows = samples.map((s) =>
-    [s.t.toFixed(4), s.ms, ...s.sensors, s.pos, s.err, s.pid, s.pwmL, s.pwmR, s.vbat, s.state].join(','),
+    [s.t.toFixed(4), s.ms, ...s.sensors, s.pos, s.err, s.corr, s.pwmL, s.pwmR, s.vel, s.contrast, s.vbat, s.state].join(','),
   )
   return [header.join(','), ...rows].join('\n')
 }

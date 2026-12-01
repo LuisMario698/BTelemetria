@@ -6,6 +6,7 @@ import { telemetry } from '../../lib/telemetry/telemetryStore'
 import { CAR, V_MAX_CM, sensorX } from './carGeometry'
 
 const PCB_BLACK = '#0d0f12'
+const PCB_PURPLE = '#3d1f66'
 const SILK = '#d8dde4'
 
 /** Viga entre dos puntos (los brazos del chasis). */
@@ -41,7 +42,7 @@ function Wheel({ side, wheelRef }: { side: 1 | -1; wheelRef: React.RefObject<THR
       <group ref={wheelRef}>
         <mesh rotation-z={Math.PI / 2} castShadow>
           <cylinderGeometry args={[CAR.wheelRadius, CAR.wheelRadius, CAR.wheelWidth, 40]} />
-          <meshStandardMaterial color="#121212" roughness={0.95} />
+          <meshStandardMaterial color="#3b3d42" roughness={0.95} />
         </mesh>
         {/* dibujo de la llanta */}
         {Array.from({ length: treads }, (_, i) => {
@@ -49,7 +50,7 @@ function Wheel({ side, wheelRef }: { side: 1 | -1; wheelRef: React.RefObject<THR
           return (
             <mesh key={i} position={[0, Math.sin(a) * CAR.wheelRadius, Math.cos(a) * CAR.wheelRadius]} rotation-x={-a}>
               <boxGeometry args={[CAR.wheelWidth * 0.92, 0.08, 0.14]} />
-              <meshStandardMaterial color="#1c1c1c" roughness={1} />
+              <meshStandardMaterial color="#45474d" roughness={1} />
             </mesh>
           )
         })}
@@ -105,7 +106,7 @@ function Motor({ side }: { side: 1 | -1 }) {
 function Nano() {
   const y = CAR.boardY + 0.25
   return (
-    <group position={[0, y, -0.3]}>
+    <group position={[0, y, -0.8]} rotation-y={Math.PI}>
       <mesh castShadow>
         <boxGeometry args={[4.4, 0.16, 1.8]} />
         <meshStandardMaterial color="#1f4fa8" roughness={0.45} metalness={0.2} />
@@ -192,54 +193,61 @@ function BluetoothModule() {
   )
 }
 
+/** LiPo 2S montada encima, de rueda a rueda (como en la foto). */
 function Battery() {
   return (
-    <group position={[-3.0, CAR.boardY + 0.75, 4.6]} rotation-y={0.05}>
-      <RoundedBox args={[2.5, 1.3, 4.6]} radius={0.25} castShadow>
-        <meshStandardMaterial color="#9aa3ad" metalness={0.75} roughness={0.35} />
+    <group position={[0, CAR.boardY + 1.2, 1.95]}>
+      <RoundedBox args={[8.6, 1.9, 3.5]} radius={0.22} castShadow receiveShadow>
+        <meshStandardMaterial color="#a7adb5" metalness={0.8} roughness={0.32} />
       </RoundedBox>
-      <mesh position={[0, 0.66, -0.3]}>
-        <boxGeometry args={[2.52, 0.02, 2.0]} />
-        <meshStandardMaterial color="#1d4ed8" roughness={0.6} />
+      {/* etiqueta verde con los voltajes */}
+      <mesh position={[-2.2, 0.96, 0.2]} rotation-x={-Math.PI / 2}>
+        <planeGeometry args={[2.6, 0.7]} />
+        <meshStandardMaterial color="#9bd56b" roughness={0.6} />
+      </mesh>
+      <mesh position={[0.4, 0.96, 0.2]} rotation-x={-Math.PI / 2}>
+        <planeGeometry args={[2.4, 0.55]} />
+        <meshStandardMaterial color="#c62828" roughness={0.6} />
       </mesh>
       {/* cinta azul */}
-      <mesh position={[0, 0, 1.2]}>
-        <boxGeometry args={[2.56, 1.36, 0.6]} />
-        <meshStandardMaterial color="#2563eb" roughness={0.9} />
+      <mesh position={[1.4, 0, 0]}>
+        <boxGeometry args={[0.9, 1.96, 3.56]} />
+        <meshStandardMaterial color="#1e40af" roughness={0.85} />
       </mesh>
-      {/* cables y conector XT30 */}
-      <mesh position={[0.4, 0.2, 2.6]} rotation-x={Math.PI / 2}>
-        <cylinderGeometry args={[0.14, 0.14, 1, 8]} />
-        <meshStandardMaterial color="#dc2626" />
+      {/* conector XT60 amarillo y cables */}
+      <mesh position={[-0.6, 1.2, 0.1]} castShadow>
+        <boxGeometry args={[1.4, 0.55, 0.9]} />
+        <meshStandardMaterial color="#f2b705" roughness={0.45} />
       </mesh>
-      <mesh position={[-0.1, 0.2, 2.6]} rotation-x={Math.PI / 2}>
-        <cylinderGeometry args={[0.14, 0.14, 1, 8]} />
-        <meshStandardMaterial color="#111" />
-      </mesh>
-      <mesh position={[0.15, 0.2, 3.25]}>
-        <boxGeometry args={[0.9, 0.45, 0.55]} />
-        <meshStandardMaterial color="#f59e0b" roughness={0.5} />
-      </mesh>
+      {[
+        ['#dc2626', -0.35],
+        ['#111111', 0.35],
+      ].map(([c, dz]) => (
+        <mesh key={c as string} position={[2.4, 1.1, dz as number]} rotation-z={Math.PI / 2} castShadow>
+          <cylinderGeometry args={[0.16, 0.16, 3.6, 10]} />
+          <meshStandardMaterial color={c as string} roughness={0.5} />
+        </mesh>
+      ))}
     </group>
   )
 }
 
-const WIRE_COLORS = ['#3b82f6', '#ef4444', '#f8fafc', '#facc15', '#a855f7', '#ef4444', '#cbd5e1', '#8b5cf6', '#f8fafc', '#f97316', '#9ca3af', '#facc15']
+/** Colores del cable plano en el sensor, de izquierda a derecha (ficha del carrito). */
+const RIBBON = ['#2F6FD6', '#8E5BD0', '#8E8E93', '#F2F2F2', '#EE8A22', '#D7372F', '#7A4E2D', '#2E9E5B', '#2F6FD6', '#8E5BD0', '#8E8E93']
 
-/** Bonche de cables de colores del Nano a la regleta, como en la foto. */
+/** Cable plano de 11 hilos del Nano a la regleta. */
 function WireBundle() {
   const tubes = useMemo(() => {
-    return WIRE_COLORS.map((color, i) => {
-      const n = WIRE_COLORS.length
-      const u = i / (n - 1) - 0.5
+    return RIBBON.map((color, i) => {
+      const u = (i - (RIBBON.length - 1) / 2) * 0.24
       const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(u * 3.6, CAR.boardY + 0.05, -1.25),
-        new THREE.Vector3(u * 2.2 + 0.4, CAR.boardY + 2.8 + Math.sin(i) * 0.4, -3.8),
-        new THREE.Vector3(u * 1.6 - 0.6 + Math.cos(i * 1.7) * 0.5, CAR.boardY + 3.6, -7.5),
-        new THREE.Vector3(u * 3.2, CAR.barY + 2.2, -11.6),
-        new THREE.Vector3(u * 5.2, CAR.barY + 0.15, CAR.barZ + 0.1),
+        new THREE.Vector3(u * 1.4, CAR.boardY + 0.42, -1.25),
+        new THREE.Vector3(u * 1.1, CAR.boardY + 0.95, -3.2),
+        new THREE.Vector3(u, CAR.boardY + 0.55, -8),
+        new THREE.Vector3(u, CAR.barY + 0.45, -11.8),
+        new THREE.Vector3(u, CAR.barY + 0.12, CAR.barZ + 0.35),
       ])
-      return { color, geometry: new THREE.TubeGeometry(curve, 48, 0.07, 6, false) }
+      return { color, geometry: new THREE.TubeGeometry(curve, 40, 0.085, 6, false) }
     })
   }, [])
   return (
@@ -250,6 +258,33 @@ function WireBundle() {
         </mesh>
       ))}
     </group>
+  )
+}
+
+/** Calcomanía amarilla con el número del carrito sobre la regleta. */
+function NumberSticker({ text }: { text: string }) {
+  const texture = useMemo(() => {
+    const c = document.createElement('canvas')
+    c.width = 256
+    c.height = 128
+    const g = c.getContext('2d')!
+    g.fillStyle = '#f5ee6a'
+    g.fillRect(0, 0, 256, 128)
+    g.fillStyle = '#111'
+    g.font = 'bold 92px "Space Grotesk", system-ui, sans-serif'
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.fillText(text, 128, 70)
+    const t = new THREE.CanvasTexture(c)
+    t.colorSpace = THREE.SRGBColorSpace
+    t.anisotropy = 4
+    return t
+  }, [text])
+  return (
+    <mesh position={[0, CAR.barY + 0.085, CAR.barZ + 0.15]} rotation-x={-Math.PI / 2}>
+      <planeGeometry args={[2.0, 1.0]} />
+      <meshStandardMaterial map={texture} roughness={0.7} />
+    </mesh>
   )
 }
 
@@ -353,7 +388,7 @@ export function CarModel({ showLabels = true }: { showLabels?: boolean }) {
       <group ref={body}>
         {/* tarjeta principal */}
         <RoundedBox args={[CAR.boardW, 0.16, CAR.boardD]} radius={0.06} position={[0, CAR.boardY, CAR.boardZ]} castShadow receiveShadow>
-          <meshStandardMaterial color={PCB_BLACK} roughness={0.55} metalness={0.2} />
+          <meshStandardMaterial color={PCB_PURPLE} roughness={0.5} metalness={0.15} />
         </RoundedBox>
         {/* etiqueta serigrafiada */}
         <mesh position={[0, CAR.boardY + 0.085, 1.25]} rotation-x={-Math.PI / 2}>
@@ -383,7 +418,7 @@ export function CarModel({ showLabels = true }: { showLabels?: boolean }) {
           <meshStandardMaterial color="#d1202a" roughness={0.45} metalness={0.1} />
         </RoundedBox>
         {/* tornillos/patines de la regleta */}
-        {[-3.3, 3.3].map((x) => (
+        {[-4.4, 4.4].map((x) => (
           <mesh key={x} position={[x, CAR.barY / 2, CAR.barZ - 0.3]} castShadow>
             <cylinderGeometry args={[0.13, 0.13, CAR.barY + 0.3, 10]} />
             <meshStandardMaterial color="#18181b" metalness={0.7} roughness={0.3} />
@@ -397,6 +432,7 @@ export function CarModel({ showLabels = true }: { showLabels?: boolean }) {
         <BluetoothModule />
         <Battery />
         <WireBundle />
+        <NumberSticker text="128" />
       </group>
 
       <Html position={[-CAR.trackHalf - 1.6, CAR.wheelRadius * 2 + 0.6, CAR.axleZ]} center distanceFactor={28} zIndexRange={[10, 0]}>

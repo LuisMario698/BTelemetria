@@ -2,61 +2,56 @@ export const SENSOR_COUNT = 8
 /** Posición máxima de la línea: (SENSOR_COUNT - 1) * 1000 */
 export const POS_MAX = (SENSOR_COUNT - 1) * 1000
 export const POS_CENTER = POS_MAX / 2
+/** Nombre de cada sensor de izquierda a derecha (como en la serigrafía del sensor) */
+export const SENSOR_NAMES = ['D8', 'D7', 'D6', 'D5', 'D4', 'D3', 'D2', 'D1']
+/** Pin del Nano de cada sensor, de izquierda a derecha */
+export const SENSOR_PINS = ['A7', 'A6', 'A5', 'A4', 'A3', 'A2', 'A1', 'A0']
 
-export const CAR_STATES = ['IDLE', 'CALIB', 'READY', 'RUN', 'LOST', 'FAILSAFE'] as const
+/** Estados del firmware v21-BT (el índice es el número que viaja en $T) */
+export const CAR_STATES = ['STOP', 'WAIT', 'RUN', 'MARK', 'IGNORE', 'LOST', 'HALT'] as const
 export type CarState = (typeof CAR_STATES)[number]
 
 export const STATE_LABEL: Record<CarState, string> = {
-  IDLE: 'En espera',
-  CALIB: 'Calibrando',
-  READY: 'Listo',
-  RUN: 'Corriendo',
-  LOST: 'Línea perdida',
-  FAILSAFE: 'Failsafe',
+  STOP: 'Detenido',
+  WAIT: 'Arranque',
+  RUN: 'Siguiendo',
+  MARK: 'Meta',
+  IGNORE: 'Ignora mancha',
+  LOST: 'Buscando línea',
+  HALT: 'Sin línea',
 }
+
+/** Estados en los que el carrito está corriendo */
+export const RUNNING_STATES: CarState[] = ['RUN', 'MARK', 'IGNORE', 'LOST', 'HALT']
 
 /** $T — telemetría periódica */
 export interface TelemetryFrame {
   type: 'T'
   /** millis() del Arduino */
   ms: number
-  /** Lecturas calibradas 0-1000, índice 0 = sensor izquierdo */
+  /** Lecturas crudas del ADC 0-1023, índice 0 = sensor izquierdo (D8). Negro = alto. */
   sensors: number[]
-  /** Posición de la línea 0-7000 */
+  /** Posición filtrada de la línea 0-7000 */
   pos: number
   /** Error = pos - 3500 */
   err: number
-  /** Salida del PID */
-  pid: number
+  /** Corrección PD que se suma/resta a cada rueda */
+  corr: number
   pwmL: number
   pwmR: number
+  /** Velocidad base actual (velActual: entre velCurva y velRecta) */
+  vel: number
+  /** Contraste del instante: sensor más oscuro − más blanco */
+  contrast: number
   /** Voltaje de batería en mV (0 = no medido) */
   vbat: number
   state: CarState
 }
 
-export interface CarParams {
-  kp: number
-  ki: number
-  kd: number
-  vbase: number
-  vmax: number
-  /** Frecuencia de telemetría en Hz */
-  rate: number
-}
-
-export type ParamKey = keyof CarParams
-
-/** $P — parámetros actuales */
-export interface ParamsFrame extends CarParams {
+/** $P — uno o varios ajustes como clave=valor */
+export interface ParamsFrame {
   type: 'P'
-}
-
-/** $C — calibración por sensor (lecturas crudas del ADC) */
-export interface CalibFrame {
-  type: 'C'
-  min: number[]
-  max: number[]
+  values: Record<string, number>
 }
 
 /** $A — confirmación de un comando */
@@ -72,7 +67,7 @@ export interface ErrorFrame {
   message: string
 }
 
-/** $L — log de texto */
+/** $L — log de texto ($L,LAP,ms = tiempo de vuelta) */
 export interface LogFrame {
   type: 'L'
   message: string
@@ -84,4 +79,4 @@ export interface PongFrame {
   token: number
 }
 
-export type Frame = TelemetryFrame | ParamsFrame | CalibFrame | AckFrame | ErrorFrame | LogFrame | PongFrame
+export type Frame = TelemetryFrame | ParamsFrame | AckFrame | ErrorFrame | LogFrame | PongFrame

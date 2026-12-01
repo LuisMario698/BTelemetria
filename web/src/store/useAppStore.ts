@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import type { CarParams, CarState } from '../lib/protocol/frames'
+import type { CarState } from '../lib/protocol/frames'
+import type { Params } from '../lib/params'
 import type { TransportKind } from '../lib/transport/Transport'
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected'
@@ -37,10 +38,11 @@ interface AppState {
   latencyMs: number | null
   vbat: number
   // Parámetros
-  params: CarParams | null
-  draft: CarParams | null
-  pendingKeys: (keyof CarParams)[]
-  calib: { min: number[]; max: number[] } | null
+  params: Params | null
+  draft: Params | null
+  pendingKeys: string[]
+  /** Máximo de tramas/s que cabe en el enlace serie del carrito */
+  rateMax: number | null
   // Grabación y vueltas
   recording: boolean
   recordStartedAt: number | null
@@ -51,7 +53,8 @@ interface AppState {
 
   setView: (v: View) => void
   set: (partial: Partial<AppState>) => void
-  setDraft: (key: keyof CarParams, value: number) => void
+  setDraft: (key: string, value: number) => void
+  applyDraft: (values: Params) => void
   toast: (kind: Toast['kind'], text: string) => void
   dismissToast: (id: number) => void
 }
@@ -63,14 +66,14 @@ export const useAppStore = create<AppState>((set) => ({
   status: 'disconnected',
   transportKind: null,
   deviceLabel: '',
-  carState: 'IDLE',
+  carState: 'STOP',
   hz: 0,
   latencyMs: null,
   vbat: 0,
   params: null,
   draft: null,
   pendingKeys: [],
-  calib: null,
+  rateMax: null,
   recording: false,
   recordStartedAt: null,
   laps: [],
@@ -81,6 +84,7 @@ export const useAppStore = create<AppState>((set) => ({
   setView: (view) => set({ view }),
   set: (partial) => set(partial),
   setDraft: (key, value) => set((s) => (s.draft ? { draft: { ...s.draft, [key]: value } } : {})),
+  applyDraft: (values) => set((s) => (s.draft ? { draft: { ...s.draft, ...values } } : {})),
   toast: (kind, text) => {
     const id = toastId++
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, text }] }))

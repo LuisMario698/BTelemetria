@@ -6,7 +6,7 @@ import { RingBuffer } from './ringBuffer'
  * requestAnimationFrame (useFrame / useAnimationFrame) en lugar de re-renderizar.
  */
 
-export const SERIES_KEYS = ['t', 'pos', 'err', 'pid', 'pwmL', 'pwmR', 'vbat'] as const
+export const SERIES_KEYS = ['t', 'pos', 'err', 'corr', 'pwmL', 'pwmR', 'vel', 'contrast', 'vbat'] as const
 export type SeriesKey = (typeof SERIES_KEYS)[number]
 
 const CAPACITY = 100 * 120 // 2 minutos a 100 Hz
@@ -57,9 +57,11 @@ class TelemetryStore {
     s.t.push(sample.t)
     s.pos.push(sample.pos)
     s.err.push(sample.err)
-    s.pid.push(sample.pid)
+    s.corr.push(sample.corr)
     s.pwmL.push(sample.pwmL)
     s.pwmR.push(sample.pwmR)
+    s.vel.push(sample.vel)
+    s.contrast.push(sample.contrast)
     s.vbat.push(sample.vbat)
     this.arrivals.push(performance.now())
     this.latest = sample

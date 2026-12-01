@@ -3,7 +3,8 @@ import { checksumHex, wrapFrame } from '../checksum'
 import { cmd } from '../commands'
 import { FrameParser, parseLine } from '../parser'
 
-const T_BODY = 'T,12345,0,0,120,980,1000,300,0,0,3600,100,8,60,40,7400,3'
+// ms, 8 sensores crudos, pos, err, corr, pwmL, pwmR, vel, contraste, vbat, estado
+const T_BODY = 'T,12345,110,112,130,640,880,300,115,109,3650,150,22,136,92,114,770,0,2'
 
 describe('checksum', () => {
   it('calcula XOR estilo NMEA', () => {
@@ -18,12 +19,19 @@ describe('parseLine', () => {
     const r = parseLine(wrapFrame(T_BODY).trim())
     expect(r.ok).toBe(true)
     if (!r.ok || r.frame.type !== 'T') throw new Error('esperaba T')
-    expect(r.frame.ms).toBe(12345)
-    expect(r.frame.sensors).toEqual([0, 0, 120, 980, 1000, 300, 0, 0])
-    expect(r.frame.pos).toBe(3600)
-    expect(r.frame.pwmR).toBe(40)
-    expect(r.frame.vbat).toBe(7400)
-    expect(r.frame.state).toBe('RUN')
+    expect(r.frame).toMatchObject({
+      ms: 12345,
+      sensors: [110, 112, 130, 640, 880, 300, 115, 109],
+      pos: 3650,
+      err: 150,
+      corr: 22,
+      pwmL: 136,
+      pwmR: 92,
+      vel: 114,
+      contrast: 770,
+      vbat: 0,
+      state: 'RUN',
+    })
   })
 
   it('rechaza checksum incorrecto', () => {
@@ -33,18 +41,26 @@ describe('parseLine', () => {
   })
 
   it('rechaza número de campos incorrecto', () => {
-    const r = parseLine(wrapFrame('T,1,2,3').trim())
-    expect(r.ok).toBe(false)
+    expect(parseLine(wrapFrame('T,1,2,3').trim()).ok).toBe(false)
   })
 
-  it('decodifica parámetros con decimales', () => {
-    const r = parseLine(wrapFrame('P,0.0800,0.0001,1.5000,120,230,50').trim())
-    expect(r.ok && r.frame).toEqual({ type: 'P', kp: 0.08, ki: 0.0001, kd: 1.5, vbase: 120, vmax: 230, rate: 50 })
+  it('decodifica ajustes clave=valor', () => {
+    const r = parseLine(wrapFrame('P,kp=0.08,kd=3.8,vrecta=114,fuerza=0.55').trim())
+    expect(r.ok && r.frame).toEqual({ type: 'P', values: { kp: 0.08, kd: 3.8, vrecta: 114, fuerza: 0.55 } })
+  })
+
+  it('rechaza ajustes mal formados', () => {
+    expect(parseLine(wrapFrame('P,kp').trim()).ok).toBe(false)
+    expect(parseLine(wrapFrame('P,kp=abc').trim()).ok).toBe(false)
   })
 
   it('ignora basura antes del $', () => {
     const r = parseLine('\u0000ÿxx' + wrapFrame('O,42').trim())
     expect(r.ok && r.frame).toEqual({ type: 'O', token: 42 })
+  })
+
+  it('decodifica vueltas', () => {
+    expect(parseLine(wrapFrame('L,LAP,12850').trim())).toMatchObject({ ok: true, frame: { type: 'L', message: 'LAP,12850' } })
   })
 
   it('acepta tramas sin checksum si se permite', () => {
@@ -81,7 +97,11 @@ describe('FrameParser', () => {
 describe('comandos', () => {
   it('formatea SET con números limpios', () => {
     expect(cmd.set('kp', 0.08)).toBe(wrapFrame('SET,kp,0.08'))
-    expect(cmd.set('vbase', 120)).toBe(wrapFrame('SET,vbase,120'))
+    expect(cmd.set('vrecta', 114)).toBe(wrapFrame('SET,vrecta,114'))
+  })
+  it('START con y sin espera', () => {
+    expect(cmd.start()).toBe(wrapFrame('START'))
+    expect(cmd.start(3000)).toBe(wrapFrame('START,3000'))
   })
   it('agrega checksum al texto libre', () => {
     expect(cmd.raw('$get')).toBe(wrapFrame('get'))

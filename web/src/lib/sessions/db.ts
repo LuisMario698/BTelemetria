@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie'
-import type { CarParams } from '../protocol/frames'
+import { RUNNING_STATES } from '../protocol/frames'
+import type { Params } from '../params'
 import type { Sample } from '../telemetry/telemetryStore'
 import type { Lap } from '../../store/useAppStore'
 
@@ -19,7 +20,7 @@ export interface SessionMeta {
   durationS: number
   frameCount: number
   source: string
-  params: CarParams | null
+  params: Params | null
   laps: Lap[]
   stats: SessionStats
 }
@@ -74,8 +75,8 @@ export function computeStats(samples: Sample[], laps: Lap[]): SessionStats {
     sumAbs += a
     if (a > maxAbs) maxAbs = a
     sumPwm += (s.pwmL + s.pwmR) / 2
-    if (s.state === 'LOST') lost++
-    if (s.state === 'RUN' || s.state === 'LOST') run++
+    if (s.state === 'LOST' || s.state === 'HALT') lost++
+    if (RUNNING_STATES.includes(s.state)) run++
   }
   const n = samples.length || 1
   return {

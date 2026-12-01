@@ -18,7 +18,7 @@ export function LapTimer() {
     <TiltCard
       title="Cronómetro"
       subtitle="Tiempo en RUN · L = marcar vuelta"
-      tilt={3}
+      tilt={0}
       actions={
         laps.length > 0 && (
           <button type="button" className="text-[11px] text-ink-400 hover:text-ink-100" onClick={() => set({ laps: [] })}>

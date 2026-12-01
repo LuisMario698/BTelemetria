@@ -8,7 +8,7 @@ import { BatteryPill } from '../telemetry/BatteryGauge'
 const TABS: { id: View; label: string }[] = [
   { id: 'dashboard', label: 'Dashboard' },
   { id: 'sessions', label: 'Sesiones' },
-  { id: 'calibration', label: 'Calibración' },
+  { id: 'calibration', label: 'Sensores' },
   { id: 'console', label: 'Consola' },
 ]
 
@@ -36,7 +36,7 @@ export function TopBar() {
           <div className="text-[15px] font-bold tracking-tight">
             BTele<span className="text-pcb">metría</span>
           </div>
-          <div className="text-[10px] tracking-[0.2em] text-ink-400 uppercase">Line follower · HC-05</div>
+          <div className="text-[10px] tracking-[0.2em] text-ink-400 uppercase">IM-HEM-101V6 · #128</div>
         </div>
       </div>
 

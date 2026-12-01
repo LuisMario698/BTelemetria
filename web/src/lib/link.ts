@@ -1,7 +1,7 @@
 import { useAppStore } from '../store/useAppStore'
 import { consoleLog } from './consoleLog'
 import { cmd } from './protocol/commands'
-import type { CarParams, CarState, Frame, ParamKey } from './protocol/frames'
+import { RUNNING_STATES, type CarState, type Frame } from './protocol/frames'
 import { FrameParser } from './protocol/parser'
 import { stopRecording } from './sessions/recorder'
 import { stopReplay } from './sessions/replay'
@@ -19,7 +19,7 @@ let transport: Transport | null = null
 const parser = new FrameParser()
 let pingTimer: ReturnType<typeof setInterval> | null = null
 let lastFrameAt = 0
-let prevState: CarState = 'IDLE'
+let prevState: CarState = 'STOP'
 let lapBoundary = 0
 
 const store = () => useAppStore.getState()
@@ -46,11 +46,10 @@ export async function connect(kind: TransportKind) {
   parser.reset()
   telemetry.reset()
   lastFrameAt = performance.now()
-  store().set({ status: 'connected', deviceLabel: t.label, params: null, draft: null, pendingKeys: [], laps: [] })
+  store().set({ status: 'connected', deviceLabel: t.label, params: null, draft: null, pendingKeys: [], laps: [], rateMax: null })
   consoleLog.add('info', `Conectado a ${t.label}`)
   store().toast('success', `Conectado a ${t.label}`)
   void send(cmd.get())
-  void send(cmd.getCalibration())
   pingTimer = setInterval(() => void send(cmd.ping(Math.round(performance.now())), false), 1000)
 }
 
@@ -110,28 +109,26 @@ function handleFrame(f: Frame) {
       telemetry.pushFrame(f)
       return
     case 'P': {
-      const params: CarParams = { kp: f.kp, ki: f.ki, kd: f.kd, vbase: f.vbase, vmax: f.vmax, rate: f.rate }
+      const { rmax, ...values } = f.values
+      if (rmax !== undefined) s.set({ rateMax: rmax })
+      if (!Object.keys(values).length) return
+      const params = { ...(s.params ?? {}), ...values }
       // Conserva lo que el usuario está editando y aún no envía
-      let draft = params
-      if (s.draft && s.params) {
-        draft = { ...params }
-        for (const k of Object.keys(params) as ParamKey[]) {
-          if (s.draft[k] !== s.params[k] && !s.pendingKeys.includes(k)) draft[k] = s.draft[k]
-        }
+      const draft = { ...(s.draft ?? {}) }
+      for (const [k, v] of Object.entries(values)) {
+        const editing = s.draft && s.params && s.draft[k] !== s.params[k] && !s.pendingKeys.includes(k)
+        if (!editing) draft[k] = v
       }
       s.set({ params, draft })
       return
     }
-    case 'C':
-      s.set({ calib: { min: f.min, max: f.max } })
-      return
     case 'A': {
-      const key = (f.cmd === 'RATE' ? 'rate' : f.detail) as ParamKey
+      const key = f.cmd === 'RATE' ? 'rate' : f.detail
       if (f.cmd === 'SET' || f.cmd === 'RATE') s.set({ pendingKeys: s.pendingKeys.filter((k) => k !== key) })
       const msg: Record<string, string> = {
-        SAVE: 'Parámetros guardados en EEPROM',
-        LOAD: 'Parámetros recargados de EEPROM',
-        CAL: 'Calibrando… mueve el carrito sobre la línea',
+        SAVE: 'Ajustes guardados en la EEPROM del carrito',
+        LOAD: 'Ajustes recargados de la EEPROM',
+        DEF: 'Ajustes de fábrica (v21) cargados — guárdalos si los quieres conservar',
       }
       if (msg[f.cmd]) s.toast('success', msg[f.cmd])
       return
@@ -169,8 +166,8 @@ export function markLap() {
 
 // Detecta inicio/fin de carrera a partir del estado reportado
 telemetry.subscribe((sample) => {
-  const running = sample.state === 'RUN' || sample.state === 'LOST'
-  const wasRunning = prevState === 'RUN' || prevState === 'LOST'
+  const running = RUNNING_STATES.includes(sample.state)
+  const wasRunning = RUNNING_STATES.includes(prevState)
   if (running && !wasRunning) {
     lapBoundary = performance.now()
     store().set({ runStartedAt: performance.now() })
@@ -196,14 +193,14 @@ setInterval(() => {
 
 // -------------------------------------------------------------- acciones
 export const actions = {
-  start: () => send(cmd.start()),
+  start: (delayMs = 0) => send(cmd.start(delayMs)),
   stop: () => send(cmd.stop()),
-  calibrate: () => send(cmd.calibrate()),
   save: () => send(cmd.save()),
   load: () => send(cmd.load()),
+  defaults: () => send(cmd.defaults()),
   refresh: () => send(cmd.get()),
   motorTest: (l: number, r: number) => send(cmd.motors(l, r)),
-  async setParam(key: ParamKey, value: number) {
+  async setParam(key: string, value: number) {
     const s = store()
     s.set({ pendingKeys: [...new Set([...s.pendingKeys, key])] })
     const ok = await send(key === 'rate' ? cmd.rate(value) : cmd.set(key, value))
@@ -220,8 +217,8 @@ export const actions = {
   async sendDraft() {
     const { draft, params } = store()
     if (!draft) return
-    const keys = (Object.keys(draft) as ParamKey[]).filter((k) => !params || draft[k] !== params[k])
-    for (const k of keys) await actions.setParam(k, draft[k])
+    const keys = Object.keys(draft).filter((k) => draft[k] !== undefined && (!params || draft[k] !== params[k]))
+    for (const k of keys) await actions.setParam(k, draft[k]!)
     if (!keys.length) store().toast('info', 'No hay cambios por enviar')
   },
 }

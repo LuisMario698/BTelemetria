@@ -85,5 +85,5 @@ export function stopReplay() {
   timer = null
   samples = []
   telemetry.reset()
-  useAppStore.getState().set({ replay: null, carState: 'IDLE' })
+  useAppStore.getState().set({ replay: null, carState: 'STOP' })
 }

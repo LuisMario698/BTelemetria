@@ -73,37 +73,38 @@ function decode(parts: string[]): Frame | string {
   const args = parts.slice(1)
   switch (type) {
     case 'T': {
-      const expected = 1 + SENSOR_COUNT + 7
+      const expected = 1 + SENSOR_COUNT + 9
       if (args.length !== expected) return `$T esperaba ${expected} campos, llegaron ${args.length}`
       const n = nums(args)
       if (!n) return '$T con valores no numéricos'
       const sensors = n.slice(1, 1 + SENSOR_COUNT)
-      const [pos, err, pid, pwmL, pwmR, vbat, st] = n.slice(1 + SENSOR_COUNT)
+      const [pos, err, corr, pwmL, pwmR, vel, contrast, vbat, st] = n.slice(1 + SENSOR_COUNT)
       return {
         type: 'T',
         ms: n[0],
         sensors,
         pos,
         err,
-        pid,
+        corr,
         pwmL,
         pwmR,
+        vel,
+        contrast,
         vbat,
-        state: CAR_STATES[st] ?? 'IDLE',
+        state: CAR_STATES[st] ?? 'STOP',
       }
     }
     case 'P': {
-      if (args.length !== 6) return `$P esperaba 6 campos, llegaron ${args.length}`
-      const n = nums(args)
-      if (!n) return '$P con valores no numéricos'
-      const [kp, ki, kd, vbase, vmax, rate] = n
-      return { type: 'P', kp, ki, kd, vbase, vmax, rate }
-    }
-    case 'C': {
-      if (args.length !== SENSOR_COUNT * 2) return `$C esperaba ${SENSOR_COUNT * 2} campos`
-      const n = nums(args)
-      if (!n) return '$C con valores no numéricos'
-      return { type: 'C', min: n.slice(0, SENSOR_COUNT), max: n.slice(SENSOR_COUNT) }
+      const values: Record<string, number> = {}
+      for (const pair of args) {
+        const eq = pair.indexOf('=')
+        if (eq <= 0) return `$P con par inválido "${pair}"`
+        const v = Number(pair.slice(eq + 1))
+        if (!Number.isFinite(v)) return `$P con valor no numérico en "${pair}"`
+        values[pair.slice(0, eq).trim()] = v
+      }
+      if (!Object.keys(values).length) return '$P vacío'
+      return { type: 'P', values }
     }
     case 'A':
       return { type: 'A', cmd: args[0] ?? '', detail: args.slice(1).join(',') }

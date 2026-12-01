@@ -11,7 +11,7 @@ void protoInit(CommandHandler handler);
 // Llamar en cada vuelta de loop(): envía pendientes y procesa lo recibido
 void protoPoll();
 // Encola una trama. `lowPriority` = se descarta si el buffer está casi lleno
-// (para la telemetría), así las respuestas a comandos siempre tienen lugar.
+// (telemetría). Las demás nunca se pierden: si no caben, esperan a que salgan bytes.
 bool protoSend(const char *body, bool lowPriority = false);
 // Formatea un float sin ceros sobrantes ("0.08", "4", "0.00012")
 char *protoFloat(float v, char *buf, uint8_t decimals = 5);

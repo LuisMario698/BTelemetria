@@ -135,7 +135,7 @@ export function SessionsView() {
                       </div>
                       <div className="num mt-0.5 text-[11px] text-ink-400">
                         {m.durationS.toFixed(1)} s · {m.frameCount} tramas · {m.source}
-                        {m.params && ` · Kp ${m.params.kp} Kd ${m.params.kd} V ${m.params.vbase}`}
+                        {m.params && ` · Kp ${m.params.kp} Kd ${m.params.kd} · recta ${m.params.vrecta} curva ${m.params.vcurva}`}
                       </div>
                       <div className="mt-2 grid grid-cols-4 gap-2 text-[11px]">
                         <Metric label="|err| prom" value={m.stats.meanAbsErr.toFixed(0)} />
@@ -198,8 +198,8 @@ export function SessionsView() {
               <thead>
                 <tr className="text-left text-ink-400">
                   <th className="py-1 font-medium">Sesión</th>
-                  <th className="font-medium">Kp / Ki / Kd</th>
-                  <th className="font-medium">Vbase</th>
+                  <th className="font-medium">Kp / Kd</th>
+                  <th className="font-medium">Recta / Curva</th>
                   <th className="font-medium">|err| prom</th>
                   <th className="font-medium">PWM prom</th>
                   <th className="font-medium">Mejor vuelta</th>
@@ -212,8 +212,8 @@ export function SessionsView() {
                       <span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: COMPARE_COLORS[i] }} />
                       {c.meta.name}
                     </td>
-                    <td>{c.meta.params ? `${c.meta.params.kp} / ${c.meta.params.ki} / ${c.meta.params.kd}` : '—'}</td>
-                    <td>{c.meta.params?.vbase ?? '—'}</td>
+                    <td>{c.meta.params ? `${c.meta.params.kp} / ${c.meta.params.kd}` : '—'}</td>
+                    <td>{c.meta.params ? `${c.meta.params.vrecta} / ${c.meta.params.vcurva}` : '—'}</td>
                     <td>{c.meta.stats.meanAbsErr.toFixed(0)}</td>
                     <td>{c.meta.stats.avgPwm.toFixed(0)}</td>
                     <td>{c.meta.stats.bestLapMs ? fmtMs(c.meta.stats.bestLapMs) : '—'}</td>
