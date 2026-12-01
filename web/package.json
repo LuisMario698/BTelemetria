@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "lint": "oxlint"
+    "lint": "oxlint",
+    "deploy": "npm run build && npx --yes wrangler@4 deploy",
+    "deploy:embedded": "npm run build && node scripts/embed-worker.mjs && npx --yes wrangler@4 deploy -c wrangler.embedded.jsonc"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",

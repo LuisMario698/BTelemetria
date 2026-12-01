@@ -1,0 +1,7 @@
+{
+  // Variante sin "assets": la página va embebida en el Worker (scripts/embed-worker.mjs)
+  "name": "btelemetria",
+  "main": ".worker/index.js",
+  "compatibility_date": "2026-11-15",
+  "no_bundle": true
+}

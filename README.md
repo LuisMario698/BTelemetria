@@ -65,6 +65,14 @@ npm run build
 
 Sube la carpeta `web/dist` a cualquier hosting con **HTTPS** (GitHub Pages, Vercel, Netlify). Web Serial solo funciona en HTTPS o en localhost.
 
+**Cloudflare** (publicada en https://btelemetria.luismario698g.workers.dev):
+
+```bash
+npm run deploy
+```
+
+Usa Workers con archivos estáticos (`wrangler.jsonc`); la primera vez abre el navegador para iniciar sesión en Cloudflare. `npm run deploy:embedded` publica la misma página embebida en el Worker (`wrangler.embedded.jsonc`). Sirve donde la subida de archivos estáticos falla, por ejemplo detrás de un proxy.
+
 Atajos de teclado:
 
 | Tecla | Acción |
