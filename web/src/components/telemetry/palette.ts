@@ -11,8 +11,8 @@ export const SERIES_COLOR = {
   left: '#e76624',
   /** Slot 3, aqua: rueda derecha */
   right: '#00a888',
-  /** Slot 4, amarillo: corrección PD */
-  corr: '#d28e05',
+  /** Slot 7, violeta: corrección PD (el amarillo del slot 4 se confunde con el naranja de la rueda izquierda) */
+  corr: '#9887ef',
   /** Referencia (no categórica): velocidad base, punteada */
   ref: '#a3aab5',
 } as const
