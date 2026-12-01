@@ -1,0 +1,137 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Space Grotesk', system-ui, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+
+  --color-ink-950: #05070a;
+  --color-ink-900: #0a0d12;
+  --color-ink-800: #11161e;
+  --color-ink-700: #1a212c;
+  --color-ink-600: #263040;
+  --color-ink-400: #6b7a90;
+  --color-ink-300: #93a1b5;
+  --color-ink-100: #e6edf6;
+
+  --color-pcb: #e53935;
+  --color-pcb-soft: #ff6b5e;
+  --color-tele: #22d3ee;
+  --color-tele-soft: #7ee8fa;
+  --color-gold: #e0b25a;
+  --color-ok: #34d399;
+  --color-warn: #fbbf24;
+  --color-bad: #f43f5e;
+}
+
+:root {
+  color-scheme: dark;
+  background: var(--color-ink-950);
+  color: var(--color-ink-100);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(1200px 700px at 50% 35%, rgba(34, 211, 238, 0.07), transparent 60%),
+    radial-gradient(900px 600px at 80% 110%, rgba(229, 57, 53, 0.09), transparent 60%),
+    var(--color-ink-950);
+}
+
+/* Panel de vidrio */
+.glass {
+  background: linear-gradient(160deg, rgba(26, 33, 44, 0.72), rgba(10, 13, 18, 0.62));
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.06) inset,
+    0 20px 50px -20px rgba(0, 0, 0, 0.8),
+    0 0 0 1px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.label {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-ink-400);
+  font-weight: 600;
+}
+
+/* Sliders */
+input[type='range'].slider {
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--color-tele) var(--fill, 50%), rgba(255, 255, 255, 0.08) var(--fill, 50%));
+  outline: none;
+}
+input[type='range'].slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow:
+    0 0 0 4px rgba(34, 211, 238, 0.25),
+    0 2px 8px rgba(0, 0, 0, 0.6);
+  cursor: pointer;
+}
+input[type='range'].slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.25);
+}
+
+/* Scrollbars */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
+}
+
+/* uPlot en modo oscuro */
+.uplot {
+  font-family: var(--font-mono);
+}
+.u-legend {
+  font-size: 11px;
+  color: var(--color-ink-300);
+}
+.u-legend .u-marker {
+  border-radius: 2px;
+}
+
+@keyframes rec-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.rec-dot {
+  animation: rec-pulse 1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rec-dot {
+    animation: none;
+  }
+}
