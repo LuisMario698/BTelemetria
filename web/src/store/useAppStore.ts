@@ -34,6 +34,11 @@ interface AppState {
   status: ConnectionStatus
   transportKind: TransportKind | null
   deviceLabel: string
+  /**
+   * Por qué se desconectó sin que el usuario lo pidiera aquí (otra pestaña pidió
+   * el carrito). La franja "Sin conexión" lo muestra hasta el siguiente intento.
+   */
+  linkNote: string | null
   // Datos lentos (actualizados ~4 Hz desde el link)
   carState: CarState
   hz: number
@@ -73,6 +78,7 @@ export const useAppStore = create<AppState>((set) => ({
   status: 'disconnected',
   transportKind: null,
   deviceLabel: '',
+  linkNote: null,
   carState: 'STOP',
   hz: 0,
   latencyMs: null,

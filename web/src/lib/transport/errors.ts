@@ -104,8 +104,43 @@ export function mapSerialRequestError(err: unknown, os: OsName, mode: SerialPick
   )
 }
 
-/** Fallo de port.open() */
-export function mapSerialOpenError(err: unknown, os: OsName, kind: 'bluetooth' | 'serial'): TransportError {
+/**
+ * Fallos de port.open() que vale la pena reintentar en Bluetooth clásico: el
+ * NetworkError de RFCOMM ("Failed to open serial port.") suele pasar cuando el
+ * HC-05 o macOS aún no sueltan el enlace anterior. No se reintenta si el puerto
+ * ya está abierto ni si es un problema de permisos o de opciones.
+ */
+export function isRetryableOpenError(err: unknown): boolean {
+  return !['InvalidStateError', 'SecurityError', 'NotAllowedError', 'TypeError', 'AbortError'].includes(asErr(err).name)
+}
+
+/** Fallo de gatt.connect() que vale la pena reintentar una vez */
+export function isRetryableGattError(err: unknown): boolean {
+  return asErr(err).name === 'NetworkError'
+}
+
+/** Pasos cuando el HC-05 no responde al abrir, de la causa más común a la menos */
+export function btOpenSteps(os: OsName): string[] {
+  const forget =
+    os === 'mac'
+      ? 'Si sigue, en Ajustes del Sistema → Bluetooth, junto a HC-05 haz clic en (i) → Olvidar este dispositivo y vuelve a emparejarlo.'
+      : os === 'windows'
+        ? 'Si sigue, en Configuración → Bluetooth y dispositivos, quita el HC-05 y vuelve a emparejarlo.'
+        : os === 'android'
+          ? 'Si sigue, en Ajustes → Bluetooth, olvida el HC-05 y vuelve a emparejarlo (PIN 1234).'
+          : 'Si sigue, quita el HC-05 de los dispositivos Bluetooth del sistema y vuelve a emparejarlo.'
+  return [
+    'Revisa que el carrito esté prendido y cerca. Si lo acabas de prender o de desconectar, espera unos 5 s y vuelve a intentar.',
+    'El HC-05 acepta una sola conexión. Si su LED da dos parpadeos seguidos y una pausa, ya está conectado: desconéctalo del celular, o cierra el Monitor Serie de Arduino u otro navegador.',
+    forget,
+  ]
+}
+
+/**
+ * Fallo de port.open(). `attempts` es cuántos intentos se hicieron (con los
+ * reintentos de Bluetooth): el título lo dice para que no se reintente en bucle.
+ */
+export function mapSerialOpenError(err: unknown, os: OsName, kind: 'bluetooth' | 'serial', attempts = 1): TransportError {
   const e = asErr(err)
   if (e.name === 'InvalidStateError') {
     return new TransportError(
@@ -114,22 +149,19 @@ export function mapSerialOpenError(err: unknown, os: OsName, kind: 'bluetooth' |
       'Ciérralo en la otra pestaña o programa (Monitor Serie del IDE de Arduino) y vuelve a intentar.',
     )
   }
-  const btHint =
-    os === 'mac'
-      ? 'Revisa que el carrito esté encendido y cerca, y que el HC-05 no esté conectado a otro equipo. Si sigue fallando, en Ajustes del Sistema → Bluetooth olvida el HC-05 y vuelve a emparejarlo.'
-      : 'Revisa que el carrito esté encendido y cerca, y que el HC-05 no esté conectado a otro equipo (celular). Si sigue fallando, quita el HC-05 de los dispositivos y vuelve a emparejarlo.'
+  const tries = attempts > 1 ? ` después de ${attempts} intentos` : ''
   if (kind === 'bluetooth') {
-    return new TransportError('El HC-05 no respondió al abrir la conexión.', 'open-failed', btHint, errorText(err))
+    return new TransportError(`El HC-05 no respondió${tries}.`, 'open-failed', undefined, errorText(err), btOpenSteps(os))
   }
   const serialHint =
     os === 'windows'
-      ? 'Puede que otro programa tenga el puerto (Monitor Serie del IDE de Arduino, otra pestaña). Si es Bluetooth, elige el COM saliente y revisa que el carrito esté encendido.'
+      ? 'Puede que otro programa tenga el puerto (Monitor Serie del IDE de Arduino, otra pestaña). Si es Bluetooth, elige el COM saliente y revisa que el carrito esté prendido y cerca.'
       : os === 'mac'
-        ? 'Puede que otro programa tenga el puerto ("Resource busy"): cierra el Monitor Serie del IDE de Arduino. Si es cu.HC-05, revisa que el carrito esté encendido.'
+        ? 'Puede que otro programa tenga el puerto ("Resource busy"): cierra el Monitor Serie del IDE de Arduino. Si es cu.HC-05, revisa que el carrito esté prendido y cerca.'
         : os === 'linux'
           ? 'Puede que otro programa tenga el puerto, o que tu usuario no esté en el grupo dialout.'
           : 'Puede que otro programa tenga el puerto (Monitor Serie del IDE de Arduino).'
-  return new TransportError('No se pudo abrir el puerto.', 'open-failed', serialHint, errorText(err))
+  return new TransportError(`No se pudo abrir el puerto${tries}.`, 'open-failed', serialHint, errorText(err))
 }
 
 /** Fallo de Web Bluetooth (requestDevice, gatt.connect, servicios) */

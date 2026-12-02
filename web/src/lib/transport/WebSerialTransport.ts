@@ -1,6 +1,7 @@
 import type { OsName } from '../env'
-import { lostConnectionText, mapSerialOpenError, mapSerialRequestError, type SerialPickMode } from './errors'
-import { TransportError, type Transport, type TransportEvents } from './Transport'
+import { errorText, isRetryableOpenError, lostConnectionText, mapSerialOpenError, mapSerialRequestError, type SerialPickMode } from './errors'
+import { cancelledError, jitter, retryText, OPEN_RETRY_BUDGET_MS, SERIAL_OPEN_RETRY_DELAYS_MS, throwIfAborted, untilAborted, wait } from './retry'
+import { TransportError, type LinkKey, type OpenHooks, type Transport, type TransportEvents } from './Transport'
 
 export type { SerialPickMode }
 
@@ -45,8 +46,8 @@ function hex(n: number) {
   return n.toString(16).padStart(4, '0')
 }
 
-/** Etiqueta de un puerto RFCOMM: puede ser el HC-05, un HC-06 u otro módulo SPP */
-export const SPP_LABEL = 'Bluetooth (SPP)'
+/** Etiqueta de un puerto RFCOMM (perfil SPP): en este carrito es el HC-05 */
+export const SPP_LABEL = 'HC-05 · Bluetooth'
 
 /** Nombre legible a partir de port.getInfo() */
 export function describePort(info: SerialPortInfo, os: OsName = 'other'): string {
@@ -66,6 +67,18 @@ export function isBluetoothPort(port: SerialPort): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Huella del enlace (ver LinkKey). Un puerto del sistema sin USB (cu.HC-05 en
+ * Mac, COM saliente en Windows) cuenta como Bluetooth clásico: suele ser el
+ * mismo HC-05 que por RFCOMM.
+ */
+export function portLinkKey(info: SerialPortInfo): LinkKey {
+  if (info.bluetoothServiceClassId === undefined && info.usbVendorId !== undefined) {
+    return `usb:${hex(info.usbVendorId)}:${hex(info.usbProductId ?? 0)}`
+  }
+  return 'spp'
 }
 
 export interface KnownPort {
@@ -146,7 +159,26 @@ export async function listKnownPorts(os: OsName = 'other', serial: Serial | unde
   }
 }
 
-export interface WebSerialOptions {
+// ------------------------------------------------- aperturas canceladas
+/**
+ * Puertos con un open() que terminó después de cancelar: se cierran en cuanto
+ * abren, y la siguiente conexión a ese puerto espera a que queden cerrados.
+ */
+const settling = new WeakMap<SerialPort, Promise<void>>()
+
+function closeWhenOpened(port: SerialPort, opening: Promise<void>) {
+  const done: Promise<void> = opening
+    .then(
+      () => port.close().catch(() => undefined),
+      () => undefined,
+    )
+    .finally(() => {
+      if (settling.get(port) === done) settling.delete(port)
+    })
+  settling.set(port, done)
+}
+
+export interface WebSerialOptions extends OpenHooks {
   mode?: SerialPickMode
   baudRate?: number
   /** Puerto ya autorizado (getPorts): se abre sin mostrar el selector */
@@ -154,6 +186,10 @@ export interface WebSerialOptions {
   /** El navegador acepta bluetoothServiceClassId (Chromium 117+) */
   bluetoothFilters?: boolean
   os?: OsName
+  /** Esperas entre intentos de apertura en Bluetooth clásico (para pruebas; sin variación al azar) */
+  retryDelaysMs?: readonly number[]
+  /** Tope de tiempo para empezar otro intento, desde el primero (para pruebas) */
+  retryBudgetMs?: number
   /** Para pruebas */
   serial?: Serial | null
 }
@@ -166,13 +202,17 @@ export interface WebSerialOptions {
 export class WebSerialTransport implements Transport {
   readonly kind: 'bluetooth' | 'serial'
   label = 'Puerto serie'
+  linkKey: LinkKey | undefined = undefined
 
   private readonly events: TransportEvents
   private readonly options: WebSerialOptions
   private port: SerialPort | null = null
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null
   private writeChain: Promise<void> = Promise.resolve()
-  private closing = false
+  /** Desde que empieza el cierre (por el usuario o porque se perdió el enlace) */
+  private stopping = false
+  /** Cierre en curso: un segundo disconnect() espera el mismo */
+  private teardownP: Promise<void> | null = null
   private readonly encoder = new TextEncoder()
   private readonly onDisconnectEvent = (e: Event) => {
     if (this.port && e.target === this.port) {
@@ -188,6 +228,10 @@ export class WebSerialTransport implements Transport {
     this.kind = kind
     this.events = events
     this.options = options
+  }
+
+  get closing(): boolean {
+    return this.stopping
   }
 
   get baudRate(): number {
@@ -217,30 +261,66 @@ export class WebSerialTransport implements Transport {
       }
     }
 
-    try {
-      await port.open({ baudRate: this.baudRate, bufferSize: 4096 })
-    } catch (err) {
-      throw mapSerialOpenError(err, os, this.kind === 'bluetooth' || isBluetoothPort(port) ? 'bluetooth' : 'serial')
-    }
+    const info = portInfo(port)
+    const key = portLinkKey(info)
+    const { beforeOpen, signal } = this.options
+    if (beforeOpen) await untilAborted(beforeOpen(key), signal)
+    const rfcomm = this.kind === 'bluetooth' || info.bluetoothServiceClassId !== undefined
+    // cu.HC-05 de macOS (sin USB): el mismo enlace Bluetooth, con la misma demora para soltarlo
+    const macSystemPort = os === 'mac' && info.usbVendorId === undefined
+    await this.openPort(port, os, { retry: rfcomm || macSystemPort, kind: rfcomm ? 'bluetooth' : 'serial' })
 
     this.port = port
-    let info: SerialPortInfo = {}
-    try {
-      info = port.getInfo()
-    } catch {
-      /* sin info */
-    }
+    this.linkKey = key
     this.label = describePort(info, os)
-    this.closing = false
+    this.stopping = false
+    this.teardownP = null
     serial.addEventListener('disconnect', this.onDisconnectEvent)
     port.addEventListener('disconnect', this.onDisconnectEvent)
     void rememberLastPort(serial, port)
     void this.readLoop()
   }
 
+  /**
+   * port.open() con reintentos solo en Bluetooth clásico (RFCOMM o cu.HC-05 de
+   * macOS): el HC-05 o macOS tardan unos segundos en soltar un enlace anterior.
+   * Por cable no se reintenta: si falla, es otro programa o el permiso, y
+   * reintentar no ayuda. Tampoco si el siguiente intento empezaría después del
+   * tope de tiempo (módulo apagado o lejos): así el error llega pronto.
+   */
+  private async openPort(port: SerialPort, os: OsName, how: { retry: boolean; kind: 'bluetooth' | 'serial' }) {
+    const { signal, onProgress } = this.options
+    const custom = this.options.retryDelaysMs
+    const delays = how.retry ? (custom ?? SERIAL_OPEN_RETRY_DELAYS_MS.map((ms) => jitter(ms))) : []
+    const budgetMs = this.options.retryBudgetMs ?? OPEN_RETRY_BUDGET_MS
+    const total = delays.length + 1
+    // Un open() cancelado que sigue en curso: esperar a que se cierre
+    const pending = settling.get(port)
+    if (pending) await untilAborted(pending, signal)
+    const started = Date.now()
+    for (let attempt = 1; ; attempt++) {
+      throwIfAborted(signal)
+      const opening = port.open({ baudRate: this.baudRate, bufferSize: 4096 })
+      try {
+        await untilAborted(opening, signal)
+        return
+      } catch (err) {
+        if (signal?.aborted) {
+          // Si el open() termina después de cancelar, el puerto no debe quedar abierto
+          closeWhenOpened(port, opening)
+          throw cancelledError()
+        }
+        const late = attempt < total && Date.now() - started + delays[attempt - 1] > budgetMs
+        if (attempt >= total || late || !isRetryableOpenError(err)) throw mapSerialOpenError(err, os, how.kind, attempt)
+        onProgress?.(retryText(attempt + 1, total), errorText(err))
+        await wait(delays[attempt - 1], signal)
+      }
+    }
+  }
+
   private async readLoop() {
     const decoder = new TextDecoder()
-    while (this.port?.readable && !this.closing) {
+    while (this.port?.readable && !this.stopping) {
       const reader = this.port.readable.getReader()
       this.reader = reader
       let fatal: unknown = null
@@ -253,7 +333,7 @@ export class WebSerialTransport implements Transport {
       } catch (err) {
         // Errores no fatales (BufferOverrunError, BreakError...) permiten volver a leer
         const name = (err as { name?: string } | null)?.name ?? ''
-        if (!this.closing && !RECOVERABLE_READ_ERRORS.includes(name)) fatal = err
+        if (!this.stopping && !RECOVERABLE_READ_ERRORS.includes(name)) fatal = err
       } finally {
         try {
           reader.releaseLock()
@@ -291,10 +371,17 @@ export class WebSerialTransport implements Transport {
     return this.teardown()
   }
 
-  private async teardown(reason?: string, detail?: string) {
+  /** Cierra una sola vez; mientras cierra, toda llamada espera el mismo cierre */
+  private teardown(reason?: string, detail?: string): Promise<void> {
+    if (this.teardownP) return this.teardownP
     const port = this.port
-    if (this.closing || !port) return
-    this.closing = true
+    if (!port) return Promise.resolve()
+    this.stopping = true
+    this.teardownP = this.close(port, reason, detail)
+    return this.teardownP
+  }
+
+  private async close(port: SerialPort, reason?: string, detail?: string) {
     this.serial?.removeEventListener('disconnect', this.onDisconnectEvent)
     port.removeEventListener('disconnect', this.onDisconnectEvent)
     // Cancelar y soltar el lector antes de close(): un stream bloqueado no se puede cerrar

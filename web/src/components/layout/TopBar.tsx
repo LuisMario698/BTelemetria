@@ -1,5 +1,6 @@
 import { useNow } from '../../hooks/useTelemetry'
 import { startRecording, stopRecording } from '../../lib/sessions/recorder'
+import { SIMULATOR_TIP } from '../../lib/transport/SimulatorTransport'
 import { useAppStore, type View } from '../../store/useAppStore'
 import { ConnectButton } from '../connection/ConnectButton'
 import { BatteryPill } from '../telemetry/BatteryGauge'
@@ -92,12 +93,16 @@ function LinkStatus() {
   const liveHz = useAppStore((s) => s.hz)
   const latency = useAppStore((s) => s.latencyMs)
   const replay = useAppStore((s) => !!s.replay)
+  const simulator = useAppStore((s) => s.transportKind === 'simulator')
   // En reproducción, la tasa de la grabación (no la velocidad a la que se reenvían las muestras)
   const replayHz = useAppStore((s) => s.replay?.rate)
   const hz = replay ? replayHz : liveHz
 
   const tone: Tone = replay ? 'accent' : status === 'connected' ? 'ok' : status === 'connecting' ? 'warn' : 'neutral'
-  const text = replay ? 'Reproduciendo' : status === 'connected' ? label || 'Conectado' : status === 'connecting' ? 'Conectando…' : 'Sin conexión'
+  // El simulador se nombra como tal: que no se confunda con el carrito real
+  const connectedText = simulator ? 'Simulador (sin carrito)' : label || 'Conectado'
+  const text = replay ? 'Reproduciendo' : status === 'connected' ? connectedText : status === 'connecting' ? 'Conectando…' : 'Sin conexión'
+  const tip = status === 'connected' && !replay ? (simulator ? SIMULATOR_TIP : `Carrito real: ${text}`) : text
   const live = status === 'connected' || replay
   const hasLatency = status === 'connected' && latency !== null
 
@@ -105,7 +110,7 @@ function LinkStatus() {
     <div className="flex items-center gap-4 text-[12px] max-md:hidden">
       <span className="flex items-center gap-2">
         <StatusDot tone={tone} />
-        <span className="max-w-[180px] truncate text-fg-2" title={text} role="status">
+        <span className="max-w-[180px] truncate text-fg-2" title={tip} role="status">
           {text}
         </span>
       </span>

@@ -7,9 +7,10 @@ import { loadBaud, saveBaud } from '../../lib/transport/prefs'
 import type { TransportError } from '../../lib/transport/Transport'
 import { BAUD_OPTIONS, DEFAULT_BAUD } from '../../lib/transport/WebSerialTransport'
 import { Button } from '../layout/Button'
+import { IconCpu } from '../layout/Icons'
 import { ModuleIdentify, OsGuide } from './guides'
 import { guideTabs, notFoundContent, type GuideOs } from './helpContent'
-import { IconAlert, IconBack, IconBluetooth, IconCable, IconChevron, IconClose, IconInfo, IconMonitor, IconSignal } from './icons'
+import { IconAlert, IconBack, IconBluetooth, IconCable, IconChevron, IconClose, IconInfo, IconSignal } from './icons'
 
 /**
  * Diálogo de conexión: métodos (Bluetooth clásico, BLE, puerto serie, simulador),
@@ -56,7 +57,7 @@ const METHODS: MethodDef[] = [
     title: 'Simulador',
     tag: 'Sin hardware',
     desc: 'Carrito virtual con la misma lógica v21 del firmware.',
-    icon: IconMonitor,
+    icon: IconCpu,
   },
 ]
 
@@ -69,7 +70,7 @@ export function ConnectDialog({ open, onClose }: { open: boolean; onClose: () =>
   return createPortal(<AnimatePresence>{open && <DialogPanel key="connect-dialog" onClose={onClose} />}</AnimatePresence>, document.body)
 }
 
-function DialogPanel({ onClose }: { onClose: () => void }) {
+function DialogPanel({ onClose: closeDialog }: { onClose: () => void }) {
   const reduce = useReducedMotion()
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
@@ -80,7 +81,11 @@ function DialogPanel({ onClose }: { onClose: () => void }) {
   const [selfUrl] = useState(() => (typeof window !== 'undefined' && window.self !== window.top ? window.location.href : APP_URL))
   const [view, setView] = useState<View>({ name: 'main' })
   const [busy, setBusy] = useState<string | null>(null)
+  /** "No respondió. Intento 2 de 3…" mientras se abre; null = texto por defecto */
+  const [progress, setProgress] = useState<string | null>(null)
   const [error, setError] = useState<TransportError | null>(null)
+  /** Conexión en curso: cerrar el diálogo la cancela (sin dejar el puerto abierto) */
+  const attempt = useRef<AbortController | null>(null)
   const [baud, setBaud] = useState(loadBaud)
   const [remembered, setRemembered] = useState<RememberedDevice[]>([])
   const [adapter, setAdapter] = useState<'unknown' | 'on' | 'off'>('unknown')
@@ -101,6 +106,30 @@ function DialogPanel({ onClose }: { onClose: () => void }) {
       alive = false
     }
   }, [])
+
+  // Si el diálogo se desmonta a media conexión, se cancela
+  useEffect(() => () => attempt.current?.abort(), [])
+
+  /** Cerrar (X, Escape, clic fuera) cancela la conexión que esté abriéndose */
+  function onClose() {
+    attempt.current?.abort()
+    attempt.current = null
+    closeDialog()
+  }
+
+  /** "Cancelar" junto al progreso: corta la conexión y deja el diálogo abierto */
+  function cancel() {
+    attempt.current?.abort()
+    attempt.current = null
+    setBusy(null)
+    setProgress(null)
+    // El botón "Cancelar" desaparece: el foco vuelve al diálogo
+    panelRef.current?.focus()
+  }
+
+  async function refreshRemembered() {
+    setRemembered(await listRemembered())
+  }
 
   // Al abrir o cambiar de vista, el foco va al diálogo y el contenido vuelve arriba
   useEffect(() => {
@@ -140,17 +169,28 @@ function DialogPanel({ onClose }: { onClose: () => void }) {
 
   /** Lanza la conexión. Nada de esperas antes: el selector necesita el clic reciente. */
   function run(key: string, kind: ConnectMethod, opts: ConnectOptions = {}) {
+    const ac = new AbortController()
+    attempt.current?.abort()
+    attempt.current = ac
     setBusy(key)
+    setProgress(null)
     setError(null)
-    // El botón queda deshabilitado y perdería el foco (iría a <body>): se pasa
-    // al diálogo para que Escape y Tab sigan funcionando durante la conexión
-    panelRef.current?.focus()
-    void connect(kind, { ...opts, silent: true }).then((err) => {
+    // El botón presionado conserva el foco (queda ocupado, no deshabilitado)
+    const onProgress = (text: string | null) => {
+      if (!ac.signal.aborted) setProgress(text)
+    }
+    void connect(kind, { ...opts, silent: true, signal: ac.signal, onProgress }).then((err) => {
+      // Cancelada: el diálogo ya se cerró o se presionó "Cancelar"
+      if (ac.signal.aborted) return
+      attempt.current = null
       setBusy(null)
+      setProgress(null)
       if (!err) {
-        onClose()
+        closeDialog()
         return
       }
+      // Lo que se autorizó en el selector ya se ofrece como "Reconectar"
+      if (kind !== 'simulator') void refreshRemembered()
       if (err.code === 'cancelled' && kind !== 'simulator' && !opts.port && !opts.device) {
         setView({ name: 'help', method: kind })
         return
@@ -172,7 +212,7 @@ function DialogPanel({ onClose }: { onClose: () => void }) {
 
   async function forget(d: RememberedDevice) {
     await forgetRemembered(d)
-    setRemembered(await listRemembered())
+    await refreshRemembered()
   }
 
   const available = (m: ConnectMethod) => methodAvailability(env, m)
@@ -220,6 +260,11 @@ function DialogPanel({ onClose }: { onClose: () => void }) {
           </button>
         </header>
 
+        {/* Lectores de pantalla: el progreso de la conexión (reintentos) */}
+        <p className="sr-only" role="status" aria-live="polite">
+          {busy ? (progress ?? 'Conectando…') : ''}
+        </p>
+
         <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]">
           {view.name === 'main' ? (
             <div className="grid gap-5 p-4 md:grid-cols-[minmax(0,1fr)_288px]">
@@ -245,6 +290,7 @@ function DialogPanel({ onClose }: { onClose: () => void }) {
                               <div className="text-[12px] text-fg-3">
                                 {d.kind === 'bluetooth' ? 'Bluetooth clásico' : d.kind === 'ble' ? 'Bluetooth LE' : `Puerto serie · ${baud} baud`}
                               </div>
+                              {busy === key && <ConnectingLine text={progress} onCancel={cancel} />}
                             </div>
                             <div className="ml-11 flex items-center gap-1.5 sm:ml-0">
                               <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void forget(d)}>
@@ -253,7 +299,8 @@ function DialogPanel({ onClose }: { onClose: () => void }) {
                               <Button
                                 size="sm"
                                 variant={key === primaryKey ? 'primary' : 'secondary'}
-                                disabled={!!busy || !ok}
+                                busy={busy === key}
+                                disabled={(!!busy && busy !== key) || !ok}
                                 onClick={() => run(key, d.kind, { port: d.port, device: d.device, baud })}
                               >
                                 {busy === key ? 'Conectando…' : 'Reconectar'}
@@ -290,11 +337,13 @@ function DialogPanel({ onClose }: { onClose: () => void }) {
                             <p className="mt-0.5 text-[12px] leading-relaxed text-fg-2">{m.desc}</p>
                             {!a.ok && <p className="mt-1 text-[12px] leading-relaxed text-warn">{a.reason}</p>}
                             {m.id === 'serial' && a.ok && <BaudSelect value={baud} onChange={changeBaud} disabled={!!busy} />}
+                            {busy === m.id && m.id !== 'simulator' && <ConnectingLine text={progress} onCancel={cancel} />}
                           </div>
                           <Button
                             size="sm"
                             variant={m.id === primaryKey ? 'primary' : 'secondary'}
-                            disabled={!a.ok || !!busy}
+                            busy={busy === m.id}
+                            disabled={!a.ok || (!!busy && busy !== m.id)}
                             onClick={() => runMethod(m.id, m.id)}
                             className="ml-11 sm:ml-0"
                           >
@@ -324,6 +373,7 @@ function DialogPanel({ onClose }: { onClose: () => void }) {
               method={view.method}
               env={env}
               busy={busy}
+              progress={progress}
               error={error}
               selfUrl={selfUrl}
               onDismissError={() => setError(null)}
@@ -332,6 +382,7 @@ function DialogPanel({ onClose }: { onClose: () => void }) {
                 setView({ name: 'main' })
               }}
               onAction={(key, kind, opts) => run(key, kind, opts)}
+              onCancel={cancel}
               baud={baud}
             />
           )}
@@ -512,10 +563,45 @@ function EnvNotices({ issues }: { issues: EnvIssue[] }) {
   )
 }
 
+/** Progreso de la conexión debajo de la fila del botón presionado, con "Cancelar" */
+function ConnectingLine({ text, onCancel }: { text: string | null; onCancel: () => void }) {
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-relaxed text-fg-2">
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className="h-2 w-2 shrink-0 rounded-full bg-warn" aria-hidden />
+        <span className="min-w-0">{text ?? 'Puede tardar unos segundos.'}</span>
+      </span>
+      <Button size="sm" variant="ghost" onClick={onCancel} className="-my-1">
+        Cancelar
+      </Button>
+    </div>
+  )
+}
+
+/** Pasos numerados en casillas, como "Revisa" y "Pasos para conectar el HC-05" */
+function NumberedSteps({ items, className = '' }: { items: readonly ReactNode[]; className?: string }) {
+  return (
+    <ol className={`space-y-1.5 ${className}`}>
+      {items.map((item, i) => (
+        <li key={i} className="flex gap-2.5">
+          <span className="mt-px grid h-5 w-5 shrink-0 place-items-center rounded-[4px] border border-border font-mono text-[11px] text-fg-2">
+            {i + 1}
+          </span>
+          <span className="min-w-0">{item}</span>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
 function ErrorNotice({ error, selfUrl, onDismiss }: { error: TransportError; selfUrl: string; onDismiss: () => void }) {
   return (
     <Notice level="bad" title={error.message} onDismiss={onDismiss}>
-      {error.hint}
+      {error.steps?.length ? (
+        <NumberedSteps items={error.steps} className="mt-1.5" />
+      ) : (
+        error.hint
+      )}
       {error.code === 'blocked-policy' && (
         <div>
           <OpenLink href={selfUrl} />
@@ -610,21 +696,25 @@ function HelpView({
   method,
   env,
   busy,
+  progress,
   error,
   selfUrl,
   baud,
   onBack,
   onAction,
+  onCancel,
   onDismissError,
 }: {
   method: HwMethod
   env: Env
   busy: string | null
+  progress: string | null
   error: TransportError | null
   selfUrl: string
   baud: number
   onBack: () => void
   onAction: (key: string, kind: HwMethod, opts?: ConnectOptions) => void
+  onCancel: () => void
   onDismissError: () => void
 }) {
   const content = notFoundContent(method, env.os)
@@ -681,18 +771,22 @@ function HelpView({
       </section>
 
       {usable.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {usable.map((a, i) => (
-            <Button
-              key={a.key}
-              size="sm"
-              variant={i === 0 ? 'primary' : 'secondary'}
-              disabled={!!busy}
-              onClick={() => onAction(a.key, a.kind, a.opts)}
-            >
-              {busy === a.key ? 'Conectando…' : a.label}
-            </Button>
-          ))}
+        <div>
+          <div className="flex flex-wrap gap-2">
+            {usable.map((a, i) => (
+              <Button
+                key={a.key}
+                size="sm"
+                variant={i === 0 ? 'primary' : 'secondary'}
+                busy={busy === a.key}
+                disabled={!!busy && busy !== a.key}
+                onClick={() => onAction(a.key, a.kind, a.opts)}
+              >
+                {busy === a.key ? 'Conectando…' : a.label}
+              </Button>
+            ))}
+          </div>
+          {busy && usable.some((a) => a.key === busy) && <ConnectingLine text={progress} onCancel={onCancel} />}
         </div>
       )}
 

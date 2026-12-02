@@ -26,6 +26,11 @@ interface Props extends ButtonHTMLAttributes<HTMLButtonElement> {
   filled?: boolean
   /** Botón cuadrado solo con ícono: requiere aria-label */
   iconOnly?: boolean
+  /**
+   * Acción en curso: conserva su color y el foco (no se ve como deshabilitado),
+   * anuncia aria-busy y no responde al clic
+   */
+  busy?: boolean
 }
 
 export function Button({
@@ -34,8 +39,10 @@ export function Button({
   icon,
   filled = false,
   iconOnly = false,
+  busy = false,
   className = '',
   children,
+  onClick,
   ...rest
 }: Props) {
   const sm = size === 'sm'
@@ -44,7 +51,10 @@ export function Button({
   return (
     <button
       type="button"
-      className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border font-medium whitespace-nowrap transition-colors duration-150 ease-out select-none disabled:cursor-not-allowed ${sz} ${look} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border font-medium whitespace-nowrap transition-colors duration-150 ease-out select-none disabled:cursor-not-allowed ${busy ? 'cursor-progress' : ''} ${sz} ${look} ${className}`}
+      aria-busy={busy || undefined}
+      aria-disabled={busy || undefined}
+      onClick={busy ? undefined : onClick}
       {...rest}
     >
       {icon}

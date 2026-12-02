@@ -287,3 +287,122 @@ describe('BleTransport', () => {
     await expect(t.connect()).rejects.toMatchObject({ code: 'unsupported' })
   })
 })
+
+describe('BleTransport: reintento y cancelación', () => {
+  const gattFails = (dev: FakeDevice, errors: Error[]) => {
+    const connect = dev.gatt.connect.bind(dev.gatt)
+    let calls = 0
+    dev.gatt.connect = async () => {
+      calls++
+      const e = errors.shift()
+      if (e) throw e
+      return connect()
+    }
+    return () => calls
+  }
+  const netError = () => new DOMException('Connection failed for unknown reason.', 'NetworkError')
+
+  it('si gatt.connect() falla una vez con NetworkError, reintenta y conecta', async () => {
+    const char = new FakeChar(HM10_CHAR)
+    const dev = new FakeDevice('BT05', [new FakeService(HM10, [char])])
+    const calls = gattFails(dev, [netError()])
+    const progress: string[] = []
+    const t = new BleTransport(
+      { onData: () => {}, onClose: () => {} },
+      { bluetooth: fakeBluetooth(dev), os: 'mac', retryDelaysMs: [1], onProgress: (text) => progress.push(text) },
+    )
+    await t.connect()
+    expect(calls()).toBe(2)
+    expect(progress).toEqual(['No respondió. Intento 2 de 2…'])
+    expect(char.notifying).toBe(true)
+  })
+
+  it('solo un reintento: si vuelve a fallar, open-failed', async () => {
+    const dev = new FakeDevice('BT05', [new FakeService(HM10, [new FakeChar(HM10_CHAR)])])
+    const calls = gattFails(dev, [netError(), netError(), netError()])
+    const t = new BleTransport({ onData: () => {}, onClose: () => {} }, { bluetooth: fakeBluetooth(dev), os: 'mac', retryDelaysMs: [1] })
+    await expect(t.connect()).rejects.toMatchObject({ code: 'open-failed' })
+    expect(calls()).toBe(2)
+  })
+
+  it('cancelar durante la espera: aborta y no queda conectado', async () => {
+    const dev = new FakeDevice('BT05', [new FakeService(HM10, [new FakeChar(HM10_CHAR)])])
+    const calls = gattFails(dev, [netError()])
+    const ac = new AbortController()
+    const t = new BleTransport(
+      { onData: () => {}, onClose: () => {} },
+      { bluetooth: fakeBluetooth(dev), retryDelaysMs: [10_000], signal: ac.signal, onProgress: () => ac.abort() },
+    )
+    await expect(t.connect()).rejects.toMatchObject({ code: 'aborted' })
+    expect(calls()).toBe(1)
+    expect(dev.connected).toBe(false)
+  })
+
+  it('beforeOpen va después de la lista y antes de gatt.connect()', async () => {
+    const dev = new FakeDevice('BT05', [new FakeService(HM10, [new FakeChar(HM10_CHAR)])])
+    const bluetooth = fakeBluetooth(dev)
+    let state: { listed: number; connected: boolean } | null = null
+    const t = new BleTransport(
+      { onData: () => {}, onClose: () => {} },
+      {
+        bluetooth,
+        beforeOpen: async () => {
+          state = { listed: bluetooth.calls.length, connected: dev.connected }
+        },
+      },
+    )
+    await t.connect()
+    expect(state).toEqual({ listed: 1, connected: false })
+  })
+
+  it('cancelar con startNotifications() colgado: termina de inmediato y suelta GATT', async () => {
+    const char = new FakeChar(HM10_CHAR)
+    // Algunos clones en macOS nunca responden
+    char.startNotifications = () => new Promise<BluetoothRemoteGATTCharacteristic>(() => {})
+    const dev = new FakeDevice('BT05', [new FakeService(HM10, [char])])
+    const ac = new AbortController()
+    const t = new BleTransport({ onData: () => {}, onClose: () => {} }, { bluetooth: fakeBluetooth(dev), signal: ac.signal })
+    const p = t.connect()
+    await new Promise((r) => setTimeout(r, 5))
+    expect(dev.connected).toBe(true)
+    ac.abort()
+    await expect(p).rejects.toMatchObject({ code: 'aborted' })
+    expect(dev.connected).toBe(false)
+  })
+
+  it('beforeOpen recibe la huella del módulo (su id)', async () => {
+    const dev = new FakeDevice('BT05', [new FakeService(HM10, [new FakeChar(HM10_CHAR)])])
+    const keys: string[] = []
+    const t = new BleTransport(
+      { onData: () => {}, onClose: () => {} },
+      { bluetooth: fakeBluetooth(dev), beforeOpen: async (key) => void keys.push(key) },
+    )
+    await t.connect()
+    expect(keys).toEqual(['ble:dev1'])
+    expect(t.linkKey).toBe('ble:dev1')
+  })
+
+  it('un segundo disconnect() espera el mismo cierre', async () => {
+    const char = new FakeChar(HM10_CHAR)
+    const dev = new FakeDevice('BT05', [new FakeService(HM10, [char])])
+    const { t, closes } = setup(dev)
+    await t.connect()
+    let finish: () => void = () => {}
+    char.stopNotifications = () =>
+      new Promise<BluetoothRemoteGATTCharacteristic>((r) => {
+        finish = () => r(char as unknown as BluetoothRemoteGATTCharacteristic)
+      })
+    const first = t.disconnect()
+    expect(t.closing).toBe(true)
+    let secondDone = false
+    const second = t.disconnect().then(() => {
+      secondDone = true
+    })
+    await new Promise((r) => setTimeout(r, 5))
+    expect(secondDone).toBe(false)
+    finish()
+    await Promise.all([first, second])
+    expect(closes).toEqual([undefined])
+    expect(dev.connected).toBe(false)
+  })
+})

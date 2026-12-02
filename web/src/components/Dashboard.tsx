@@ -4,12 +4,16 @@ import { useLiveMode, useLiveSample } from '../hooks/useLive'
 import { detectEnv } from '../lib/env'
 import { connect } from '../lib/link'
 import { useAppStore } from '../store/useAppStore'
+import { SIMULATOR_TIP } from '../lib/transport/SimulatorTransport'
+import type { TransportKind } from '../lib/transport/Transport'
+import { SPP_LABEL } from '../lib/transport/WebSerialTransport'
 import { ConnectDialog } from './connection/ConnectDialog'
 import { Button } from './layout/Button'
 import { Badge, StatusDot } from './layout/Controls'
 import { ErrorBoundary } from './layout/ErrorBoundary'
-import { IconBluetooth, IconCpu } from './layout/Icons'
+import { IconBluetooth, IconCpu, IconInfo, IconPlug, IconUsb } from './layout/Icons'
 import { Panel } from './layout/Panel'
+import { Tip } from './layout/Tooltip'
 import { ControlPanel } from './pid/ControlPanel'
 import { SettingsPanel } from './pid/SettingsPanel'
 import { ReplayControls } from './sessions/ReplayControls'
@@ -84,7 +88,12 @@ function Viewport() {
   return (
     <Panel
       title="Vista 3D"
-      meta={<StateBadge />}
+      meta={
+        <>
+          {mode === 'live' && <SourceBadge />}
+          <StateBadge />
+        </>
+      }
       actions={
         replayName ? (
           <Badge tone="accent" className="max-w-[360px]">
@@ -115,6 +124,50 @@ function Viewport() {
   )
 }
 
+/**
+ * Cómo llegan los datos del carrito real. Un HC-05 elegido desde "Puerto serie"
+ * sigue siendo Bluetooth (la etiqueta del puerto lo dice).
+ */
+function realSource(kind: Exclude<TransportKind, 'simulator'>, label: string): { text: string; icon: 'bt' | 'usb' | 'port' } {
+  if (kind === 'ble') return { text: 'Bluetooth LE', icon: 'bt' }
+  if (kind === 'bluetooth' || label.startsWith(SPP_LABEL)) return { text: 'Bluetooth', icon: 'bt' }
+  if (/USB/.test(label)) return { text: 'USB', icon: 'usb' }
+  return { text: 'Puerto serie', icon: 'port' }
+}
+
+const SOURCE_ICON = {
+  bt: <IconBluetooth width={13} height={13} />,
+  usb: <IconUsb width={13} height={13} />,
+  port: <IconPlug width={13} height={13} />,
+}
+
+/**
+ * De dónde vienen los datos en vivo: el simulador o el carrito real. El carrito
+ * con AUTO_START arranca solo y en el 3D puede parecer una simulación.
+ */
+function SourceBadge() {
+  const kind = useAppStore((s) => s.transportKind)
+  const label = useAppStore((s) => s.deviceLabel)
+  if (!kind) return null
+  if (kind === 'simulator') {
+    return (
+      <Tip content={SIMULATOR_TIP} side="bottom">
+        <Badge icon={<IconCpu width={13} height={13} />}>Simulador</Badge>
+      </Tip>
+    )
+  }
+  const src = realSource(kind, label)
+  return (
+    <Tip content={label ? `Datos del carrito real (${label})` : 'Datos del carrito real'} side="bottom">
+      <Badge tone="ok" icon={SOURCE_ICON[src.icon]}>
+        <span>
+          Carrito real<span className="max-sm:hidden"> · {src.text}</span>
+        </span>
+      </Badge>
+    </Tip>
+  )
+}
+
 /** Dos lecturas compactas sobre la escena. */
 function Readouts() {
   const t = useLiveSample()
@@ -138,6 +191,8 @@ function Readouts() {
  */
 function ConnectCallout({ onHeight }: { onHeight: (px: number) => void }) {
   const status = useAppStore((s) => s.status)
+  /** Por qué se desconectó (otra pestaña pidió el carrito): se ve al volver a esta pestaña */
+  const note = useAppStore((s) => s.linkNote)
   const [open, setOpen] = useState(false)
   const env = useMemo(() => detectEnv(), [])
   const noApi = !env.hasSerial && !env.hasWebBluetooth
@@ -169,9 +224,16 @@ function ConnectCallout({ onHeight }: { onHeight: (px: number) => void }) {
         <StatusDot tone={connecting ? 'warn' : 'neutral'} />
         <span className="text-[13px] font-semibold text-fg">{connecting ? 'Conectando…' : 'Sin conexión'}</span>
       </span>
-      <p className="min-w-0 truncate text-[13px] text-fg-2 max-sm:hidden">
-        Conecta el carrito #128<span className="max-xl:hidden"> por Bluetooth (HC-05) o por cable USB</span>.
-      </p>
+      {note && !connecting ? (
+        <p className="flex min-w-0 items-center gap-1.5 text-[13px] text-fg-2" title={note}>
+          <IconInfo width={14} height={14} className="shrink-0 text-fg-3" />
+          <span className="min-w-0 truncate">{note}</span>
+        </p>
+      ) : (
+        <p className="min-w-0 truncate text-[13px] text-fg-2 max-sm:hidden">
+          Conecta el carrito #128<span className="max-xl:hidden"> por Bluetooth (HC-05) o por cable USB</span>.
+        </p>
+      )}
       {noApi && <Badge tone="warn">Usa Chrome o Edge de escritorio</Badge>}
       <div className="ml-auto flex shrink-0 gap-2">
         <Button variant="ghost" disabled={connecting} onClick={() => void connect('simulator')} icon={<IconCpu />}>

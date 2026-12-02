@@ -1,6 +1,7 @@
 import type { OsName } from '../env'
-import { mapBleError } from './errors'
-import { TransportError, type Transport, type TransportEvents } from './Transport'
+import { errorText, isRetryableGattError, mapBleError } from './errors'
+import { BLE_CONNECT_RETRY_DELAYS_MS, cancelledError, retryText, throwIfAborted, untilAborted, wait } from './retry'
+import { TransportError, type LinkKey, type OpenHooks, type Transport, type TransportEvents } from './Transport'
 
 /**
  * Conexión por Web Bluetooth para módulos Bluetooth LE en la placa ZS-040 o similar
@@ -99,10 +100,12 @@ function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => Error): Prom
   })
 }
 
-export interface BleOptions {
+export interface BleOptions extends OpenHooks {
   /** Dispositivo ya autorizado (getDevices): no se muestra la lista */
   device?: BluetoothDevice
   os?: OsName
+  /** Esperas entre intentos de gatt.connect() (para pruebas) */
+  retryDelaysMs?: readonly number[]
   /** Para pruebas */
   bluetooth?: Bluetooth | null
 }
@@ -121,9 +124,15 @@ export async function listKnownBleDevices(bluetooth: Bluetooth | null | undefine
   }
 }
 
+/** Huella del enlace BLE (ver LinkKey): el id que el navegador da al dispositivo */
+export function bleLinkKey(device: BluetoothDevice): LinkKey {
+  return device.id ? `ble:${device.id}` : 'ble'
+}
+
 export class BleTransport implements Transport {
   readonly kind = 'ble' as const
   label = 'Bluetooth LE'
+  linkKey: LinkKey | undefined = undefined
   /** Perfil UART detectado al conectar */
   profile: BleProfile | null = null
 
@@ -133,7 +142,10 @@ export class BleTransport implements Transport {
   private rx: BluetoothRemoteGATTCharacteristic | null = null
   private tx: BluetoothRemoteGATTCharacteristic | null = null
   private writeChain: Promise<void> = Promise.resolve()
-  private closing = false
+  /** Desde que empieza el cierre (por el usuario o porque se cayó el módulo) */
+  private stopping = false
+  /** Cierre en curso: un segundo disconnect() espera el mismo */
+  private teardownP: Promise<void> | null = null
   /** true solo cuando connect() terminó (notificaciones activas) */
   private ready = false
   /** El módulo se cayó mientras connect() seguía en curso */
@@ -143,14 +155,14 @@ export class BleTransport implements Transport {
 
   private readonly onValue = (e: Event) => {
     const value = (e.target as BluetoothRemoteGATTCharacteristic | null)?.value
-    if (!value || this.closing) return
+    if (!value || this.stopping) return
     const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
     const text = this.decoder.decode(bytes, { stream: true })
     if (text) this.events.onData(text)
   }
 
   private readonly onGattDisconnected = () => {
-    if (this.closing) return
+    if (this.stopping) return
     // Durante connect() no se avisa "se perdió la conexión": connect() falla y
     // el diálogo muestra un solo error
     if (!this.ready) {
@@ -164,6 +176,10 @@ export class BleTransport implements Transport {
   constructor(events: TransportEvents, options: BleOptions = {}) {
     this.events = events
     this.options = options
+  }
+
+  get closing(): boolean {
+    return this.stopping
   }
 
   private get bluetooth(): Bluetooth | null {
@@ -188,8 +204,14 @@ export class BleTransport implements Transport {
       }
     }
 
+    const key = bleLinkKey(device)
+    const { beforeOpen, signal } = this.options
+    if (beforeOpen) await untilAborted(beforeOpen(key), signal)
+    throwIfAborted(signal)
+
     this.device = device
-    this.closing = false
+    this.stopping = false
+    this.teardownP = null
     this.ready = false
     this.droppedWhileConnecting = false
     this.decoder = new TextDecoder()
@@ -197,12 +219,8 @@ export class BleTransport implements Transport {
     try {
       const gatt = device.gatt
       if (!gatt) throw new TransportError('El dispositivo no permite conexión GATT.', 'no-service')
-      const server = await withTimeout(
-        gatt.connect(),
-        GATT_TIMEOUT_MS,
-        () => new TransportError('El módulo Bluetooth LE no respondió a tiempo.', 'open-failed', 'Acércalo, revisa que el carrito esté encendido y vuelve a intentar.'),
-      )
-      const uart = await findUart(server)
+      const server = await this.connectGatt(gatt)
+      const uart = await untilAborted(findUart(server), signal)
       if (!uart) {
         throw new TransportError(
           `${device.name?.trim() || 'El dispositivo'} no tiene un servicio UART conocido (FFE0, Nordic UART o Microchip).`,
@@ -214,7 +232,9 @@ export class BleTransport implements Transport {
       this.tx = uart.write
       this.rx = uart.notify
       uart.notify.addEventListener('characteristicvaluechanged', this.onValue)
-      await uart.notify.startNotifications()
+      // Algunos clones en macOS no responden a startNotifications(): cancelar no debe quedarse esperando
+      await untilAborted(uart.notify.startNotifications(), signal)
+      throwIfAborted(signal)
       if (this.droppedWhileConnecting || gatt.connected === false) {
         throw new TransportError(
           'El módulo Bluetooth LE se desconectó mientras se abría la conexión.',
@@ -226,6 +246,7 @@ export class BleTransport implements Transport {
     } catch (err) {
       this.rx?.removeEventListener('characteristicvaluechanged', this.onValue)
       device.removeEventListener('gattserverdisconnected', this.onGattDisconnected)
+      // También cancela un gatt.connect() en curso (si el usuario canceló)
       try {
         device.gatt?.disconnect()
       } catch {
@@ -234,16 +255,48 @@ export class BleTransport implements Transport {
       this.device = null
       this.rx = null
       this.tx = null
+      if (signal?.aborted) throw cancelledError()
       throw err instanceof TransportError ? err : mapBleError(err, os, 'connect')
     }
     this.label = `${device.name?.trim() || 'Módulo'} · BLE`
+    this.linkKey = key
+  }
+
+  /**
+   * gatt.connect() con un reintento: el primer intento suele fallar con
+   * NetworkError ("Connection failed for unknown reason.") si el módulo aún
+   * soltaba otra conexión. Tras el tope de 15 s no se reintenta.
+   */
+  private async connectGatt(gatt: BluetoothRemoteGATTServer): Promise<BluetoothRemoteGATTServer> {
+    const { signal, onProgress } = this.options
+    const delays = this.options.retryDelaysMs ?? BLE_CONNECT_RETRY_DELAYS_MS
+    const total = delays.length + 1
+    for (let attempt = 1; ; attempt++) {
+      throwIfAborted(signal)
+      this.droppedWhileConnecting = false
+      try {
+        return await untilAborted(
+          withTimeout(
+            gatt.connect(),
+            GATT_TIMEOUT_MS,
+            () =>
+              new TransportError('El módulo Bluetooth LE no respondió a tiempo.', 'open-failed', 'Acércalo, revisa que el carrito esté encendido y vuelve a intentar.'),
+          ),
+          signal,
+        )
+      } catch (err) {
+        if (signal?.aborted || attempt >= total || err instanceof TransportError || !isRetryableGattError(err)) throw err
+        onProgress?.(retryText(attempt + 1, total), errorText(err))
+        await wait(delays[attempt - 1], signal)
+      }
+    }
   }
 
   /** Trocea en paquetes de 20 bytes y los manda uno tras otro, en orden */
   write(text: string): Promise<void> {
     const run = this.writeChain.then(async () => {
       const tx = this.tx
-      if (!tx || this.closing) throw new TransportError('No hay conexión', 'lost')
+      if (!tx || this.stopping) throw new TransportError('No hay conexión', 'lost')
       for (const chunk of chunkBytes(this.encoder.encode(text))) await writeChunk(tx, chunk)
     })
     // Que un fallo no bloquee las escrituras siguientes
@@ -255,10 +308,17 @@ export class BleTransport implements Transport {
     return this.teardown()
   }
 
-  private async teardown(reason?: string) {
+  /** Cierra una sola vez; mientras cierra, toda llamada espera el mismo cierre */
+  private teardown(reason?: string): Promise<void> {
+    if (this.teardownP) return this.teardownP
     const device = this.device
-    if (this.closing || !device) return
-    this.closing = true
+    if (!device) return Promise.resolve()
+    this.stopping = true
+    this.teardownP = this.close(device, reason)
+    return this.teardownP
+  }
+
+  private async close(device: BluetoothDevice, reason?: string) {
     this.ready = false
     await this.writeChain.catch(() => undefined)
     const rx = this.rx

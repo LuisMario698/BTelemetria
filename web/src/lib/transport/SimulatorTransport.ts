@@ -1,6 +1,7 @@
 import { wrapFrame } from '../protocol/checksum'
 import { SENSOR_COUNT } from '../protocol/frames'
 import { V21Controller, V21_DEFAULTS, V21_LIMITS, type V21Settings } from '../sim/v21'
+import { wait } from './retry'
 import type { Transport, TransportEvents } from './Transport'
 
 /**
@@ -51,6 +52,9 @@ function buildTrack(): { pts: Vec[]; cum: number[]; length: number } {
   return { pts, cum, length: cum[N] }
 }
 
+/** Aviso de la interfaz (insignia y barra superior): que no se confunda con el carrito real */
+export const SIMULATOR_TIP = 'Carrito virtual: los datos no vienen del carrito real.'
+
 const TRACK = buildTrack()
 /** Tramos de la pista (fracción de vuelta) con sombra de una persona */
 const SHADOWS: [number, number][] = [
@@ -65,6 +69,8 @@ export class SimulatorTransport implements Transport {
   readonly label = 'Simulador v21'
 
   private readonly events: TransportEvents
+  /** Cerrar el diálogo durante la espera inicial cancela el arranque */
+  private readonly signal?: AbortSignal
   private readonly ctl = new V21Controller()
   private saved: V21Settings | null = null
   private timer: ReturnType<typeof setInterval> | null = null
@@ -91,14 +97,15 @@ export class SimulatorTransport implements Transport {
   private vRest = VBAT_START
   private vbat = VBAT_START
 
-  constructor(events: TransportEvents) {
+  constructor(events: TransportEvents, options: { signal?: AbortSignal } = {}) {
     this.events = events
+    this.signal = options.signal
     this.ctl.aj = { ...V21_DEFAULTS, rate: 20 }
     this.respawn(0)
   }
 
   async connect(): Promise<void> {
-    await new Promise((r) => setTimeout(r, 350)) // simula el emparejamiento
+    await wait(350, this.signal) // simula el emparejamiento
     this.lastWall = performance.now()
     this.timer = setInterval(() => this.tick(), 10)
     this.emit('L,Simulador v21 listo. Pulsa Start (está sobre la meta).')

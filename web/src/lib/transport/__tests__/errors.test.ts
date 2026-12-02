@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { lostConnectionText, mapBleError, mapSerialOpenError, mapSerialRequestError } from '../errors'
+import { isRetryableGattError, isRetryableOpenError, lostConnectionText, mapBleError, mapSerialOpenError, mapSerialRequestError } from '../errors'
 
 // Mensajes reales de Chromium
 const dom = (name: string, message: string) => new DOMException(message, name)
@@ -41,16 +41,71 @@ describe('mapSerialOpenError', () => {
     expect(mapSerialOpenError(dom('InvalidStateError', 'The port is already open.'), 'mac', 'serial').code).toBe('busy')
   })
 
-  it('NetworkError en Bluetooth: el HC-05 no respondió', () => {
+  it('NetworkError en Bluetooth: el HC-05 no respondió, con las causas reales en orden', () => {
     const e = mapSerialOpenError(dom('NetworkError', 'Failed to open serial port.'), 'mac', 'bluetooth')
     expect(e.code).toBe('open-failed')
-    expect(e.message).toContain('HC-05')
-    expect(e.hint).toContain('olvida')
+    expect(e.message).toBe('El HC-05 no respondió.')
+    expect(e.steps).toEqual([
+      'Revisa que el carrito esté prendido y cerca. Si lo acabas de prender o de desconectar, espera unos 5 s y vuelve a intentar.',
+      'El HC-05 acepta una sola conexión. Si su LED da dos parpadeos seguidos y una pausa, ya está conectado: desconéctalo del celular, o cierra el Monitor Serie de Arduino u otro navegador.',
+      'Si sigue, en Ajustes del Sistema → Bluetooth, junto a HC-05 haz clic en (i) → Olvidar este dispositivo y vuelve a emparejarlo.',
+    ])
+    // La pista de texto (consola, toasts) es la misma lista en una línea
+    expect(e.hint).toBe(e.steps?.join(' '))
+  })
+
+  it('el texto del navegador solo va en el detalle (consola)', () => {
+    const e = mapSerialOpenError(dom('NetworkError', 'Failed to open serial port.'), 'mac', 'bluetooth')
+    expect(e.detail).toBe('NetworkError: Failed to open serial port.')
+    expect(`${e.message} ${e.hint}`).not.toMatch(/Failed|serial port/)
+  })
+
+  it('el último paso (olvidar y emparejar) depende del sistema', () => {
+    const steps = (os: Parameters<typeof mapSerialOpenError>[1]) =>
+      mapSerialOpenError(dom('NetworkError', 'Failed to open serial port.'), os, 'bluetooth').steps ?? []
+    expect(steps('windows')[2]).toBe('Si sigue, en Configuración → Bluetooth y dispositivos, quita el HC-05 y vuelve a emparejarlo.')
+    expect(steps('android')[2]).toBe('Si sigue, en Ajustes → Bluetooth, olvida el HC-05 y vuelve a emparejarlo (PIN 1234).')
+    expect(steps('linux')[2]).toContain('vuelve a emparejarlo')
+    // Lo más común primero en todos los sistemas: prendido y cerca; luego, una sola conexión
+    for (const os of ['mac', 'windows', 'android', 'linux'] as const) {
+      expect(steps(os)[0]).toMatch(/prendido y cerca/)
+      expect(steps(os)[1]).toMatch(/una sola conexión/)
+    }
+  })
+
+  it('el título dice cuántos intentos se hicieron', () => {
+    const err = dom('NetworkError', 'Failed to open serial port.')
+    expect(mapSerialOpenError(err, 'mac', 'bluetooth', 3).message).toBe('El HC-05 no respondió después de 3 intentos.')
+    expect(mapSerialOpenError(err, 'mac', 'serial', 3).message).toBe('No se pudo abrir el puerto después de 3 intentos.')
+    expect(mapSerialOpenError(err, 'mac', 'serial').message).toBe('No se pudo abrir el puerto.')
+  })
+
+  it('cu.HC-05 en Mac: pide revisar que el carrito esté prendido y cerca', () => {
+    expect(mapSerialOpenError(dom('NetworkError', 'Failed to open serial port.'), 'mac', 'serial').hint).toContain('prendido y cerca')
   })
 
   it('NetworkError por cable en Windows menciona el COM saliente', () => {
     const e = mapSerialOpenError(dom('NetworkError', 'Failed to open serial port.'), 'windows', 'serial')
     expect(e.hint).toContain('saliente')
+  })
+})
+
+describe('isRetryableOpenError', () => {
+  it('reintenta NetworkError y errores desconocidos de RFCOMM', () => {
+    expect(isRetryableOpenError(dom('NetworkError', 'Failed to open serial port.'))).toBe(true)
+    expect(isRetryableOpenError(dom('UnknownError', 'Something failed.'))).toBe(true)
+  })
+
+  it('no reintenta si ya está abierto, por permisos o por opciones', () => {
+    expect(isRetryableOpenError(dom('InvalidStateError', 'The port is already open.'))).toBe(false)
+    expect(isRetryableOpenError(dom('SecurityError', 'Access denied.'))).toBe(false)
+    expect(isRetryableOpenError(dom('NotAllowedError', 'Permission denied.'))).toBe(false)
+    expect(isRetryableOpenError(new TypeError('Requested buffer size out of range.'))).toBe(false)
+  })
+
+  it('gatt.connect() solo se reintenta con NetworkError', () => {
+    expect(isRetryableGattError(dom('NetworkError', 'Connection failed for unknown reason.'))).toBe(true)
+    expect(isRetryableGattError(dom('NotFoundError', 'No Services matching UUID found in Device.'))).toBe(false)
   })
 })
 

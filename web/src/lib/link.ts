@@ -7,12 +7,14 @@ import { RUNNING_STATES, type CarState, type Frame } from './protocol/frames'
 import { FrameParser } from './protocol/parser'
 import { stopRecording } from './sessions/recorder'
 import { stopReplay } from './sessions/replay'
+import { createTabLink, RELEASE_GRACE_MS } from './tabLink'
 import { telemetry } from './telemetry/telemetryStore'
 import { BleTransport, listKnownBleDevices } from './transport/BleTransport'
 import { errorText } from './transport/errors'
+import { cancelledError, wait } from './transport/retry'
 import { diagnoseNoData, GET_RETRY_MS, NO_DATA_TIMEOUT_MS, type NoDataDiagnosis, type RxStats } from './transport/health'
 import { SimulatorTransport } from './transport/SimulatorTransport'
-import { TransportError, type Transport, type TransportKind } from './transport/Transport'
+import { TransportError, type LinkKey, type OpenHooks, type Transport, type TransportKind } from './transport/Transport'
 import { DEFAULT_BAUD, listKnownPorts, WebSerialTransport, type SerialPickMode } from './transport/WebSerialTransport'
 
 /**
@@ -35,6 +37,10 @@ let overwriteDraftUntil = 0
 let connectToast: { id: number; label: string; at: number } | null = null
 /** $L que llegó mientras se abría la conexión (el simulador saluda antes de terminar connect) */
 let pendingHello: string | null = null
+/** El último enlace de hardware que cerró esta pestaña, y cuándo */
+let lastHwClose: { key?: LinkKey; at: number } = { at: -Infinity }
+/** La primera trama $T tras conectar el carrito dice si ya venía corriendo (AUTO_START) */
+let checkAutoStart = false
 
 const store = () => useAppStore.getState()
 
@@ -94,12 +100,83 @@ export interface ConnectOptions {
   baud?: number
   /** No mostrar el error como toast (el diálogo lo muestra en su lugar) */
   silent?: boolean
+  /**
+   * Progreso de la apertura para la UI: reintentos u otra pestaña soltando el
+   * carrito. null = vuelve al texto por defecto (se está abriendo).
+   */
+  onProgress?: (text: string | null) => void
+  /** Cancela la conexión mientras se abre (al cerrar el diálogo); no deja el puerto abierto */
+  signal?: AbortSignal
+}
+
+// -------------------------------------------------------------- otras pestañas
+/**
+ * Aviso de la pestaña que soltó el carrito. No dice que la otra se conectó: al
+ * soltarlo aún no se sabe (puede fallar o cancelarse).
+ */
+export const RELEASED_NOTE = 'Otra pestaña pidió el carrito; aquí se desconectó.'
+
+/**
+ * El HC-05 acepta un solo enlace: otra pestaña que va a abrir el mismo
+ * dispositivo (misma huella) le pide a esta que lo suelte.
+ */
+const tabLink = createTabLink({
+  isHolding: (key) => {
+    const t = transport
+    return !!t && t.kind !== 'simulator' && (!key || !t.linkKey || t.linkKey === key)
+  },
+  release: async () => {
+    const t = transport
+    if (!t) return false
+    // Si ya se estaba cerrando (se perdió el enlace), ese aviso basta
+    const requested = !t.closing
+    await disconnect()
+    return requested
+  },
+  onReleased: () => {
+    consoleLog.add('info', RELEASED_NOTE)
+    // La pestaña suele estar en segundo plano: la franja "Sin conexión" lo conserva
+    store().set({ linkNote: RELEASED_NOTE })
+    store().toast('info', RELEASED_NOTE)
+  },
+})
+import.meta.hot?.dispose(() => tabLink.close())
+
+/** Ganchos de apertura para los transportes de hardware (mismo camino para el selector y los ya autorizados) */
+function openHooks(opts: ConnectOptions): OpenHooks {
+  const progress = (text: string, detail?: string) => {
+    consoleLog.add('info', detail ? `Falló el intento (navegador: ${detail}). ${text}` : text)
+    opts.onProgress?.(text)
+  }
+  return {
+    signal: opts.signal,
+    onProgress: progress,
+    beforeOpen: async (key) => {
+      // Esta misma pestaña acaba de cerrar ese enlace: el HC-05 tarda en soltarlo
+      const since = performance.now() - lastHwClose.at
+      if (lastHwClose.key === key && since < RELEASE_GRACE_MS) await wait(RELEASE_GRACE_MS - since, opts.signal)
+      let waited = false
+      const r = await tabLink.requestRelease({
+        key,
+        signal: opts.signal,
+        onWaiting: (count) => {
+          waited = true
+          progress(count > 1 ? 'Desconectando las otras pestañas…' : 'Desconectando la otra pestaña…')
+        },
+      })
+      // Ya soltaron el carrito: ahora se abre en esta pestaña
+      if (waited) opts.onProgress?.(null)
+      if (r.holders && r.released < r.holders) consoleLog.add('info', 'Otra pestaña no confirmó que soltó el carrito; se intenta de todos modos.')
+    },
+  }
 }
 
 /**
  * Conecta y devuelve null si todo salió bien, o el error para mostrarlo.
  * Importante: el selector del navegador solo abre si se pide justo tras el clic,
- * así que aquí no hay esperas largas antes de requestPort/requestDevice.
+ * así que aquí no hay esperas antes de requestPort/requestDevice. Las esperas
+ * (otras pestañas, reintentos del HC-05) van después, en los ganchos de apertura.
+ * Los dispositivos ya autorizados (Reconectar, reconnectLast) pasan por aquí igual.
  */
 export async function connect(kind: TransportKind, opts: ConnectOptions = {}): Promise<TransportError | null> {
   if (connecting) return new TransportError('Ya hay una conexión en curso.', 'busy')
@@ -109,26 +186,40 @@ export async function connect(kind: TransportKind, opts: ConnectOptions = {}): P
     if (store().replay) stopReplay()
     const env = detectEnv()
     const baud = opts.baud ?? DEFAULT_BAUD
+    /** Se canceló justo cuando terminaba de abrir: lo que mande al cerrarse no cuenta */
+    let discarded = false
     const events = {
-      onData: (chunk: string) => handleData(chunk),
-      onClose: (reason?: string, detail?: string) => handleClose(reason, detail),
+      onData: (chunk: string) => {
+        if (!discarded) handleData(chunk)
+      },
+      onClose: (reason?: string, detail?: string) => {
+        if (!discarded) handleClose(reason, detail)
+      },
     }
     const t: Transport =
       kind === 'simulator'
-        ? new SimulatorTransport(events)
+        ? new SimulatorTransport(events, { signal: opts.signal })
         : kind === 'ble'
-          ? new BleTransport(events, { device: opts.device, os: env.os })
+          ? new BleTransport(events, { ...openHooks(opts), device: opts.device, os: env.os })
           : new WebSerialTransport(kind, events, {
+              ...openHooks(opts),
               mode: opts.mode,
               baudRate: baud,
               port: opts.port,
               bluetoothFilters: env.hasSerialBluetooth,
               os: env.os,
             })
-    store().set({ status: 'connecting', transportKind: kind })
+    store().set({ status: 'connecting', transportKind: kind, linkNote: null })
     pendingHello = null
     try {
       await t.connect()
+      // Se cerró el diálogo justo cuando terminaba de abrir (o el simulador): no se queda conectado
+      if (opts.signal?.aborted) {
+        discarded = true
+        await t.disconnect().catch(() => undefined)
+        if (kind !== 'simulator') lastHwClose = { key: t.linkKey, at: performance.now() }
+        throw cancelledError()
+      }
     } catch (err) {
       pendingHello = null
       store().set({ status: 'disconnected', transportKind: null })
@@ -137,8 +228,10 @@ export async function connect(kind: TransportKind, opts: ConnectOptions = {}): P
           ? err
           : new TransportError('No se pudo conectar con el carrito.', 'unknown', undefined, errorText(err))
       const text = e.hint ? `${e.message} ${e.hint}` : e.message
-      consoleLog.add(e.code === 'cancelled' ? 'info' : 'err', e.detail ? `${text} (navegador: ${e.detail})` : text)
-      if (!opts.silent) store().toast(e.code === 'cancelled' ? 'info' : 'error', text)
+      // Cancelar a medio abrir (cerrar el diálogo) no es un error: solo queda en la consola
+      const quiet = e.code === 'cancelled' || e.code === 'aborted'
+      consoleLog.add(quiet ? 'info' : 'err', e.detail ? `${text} (navegador: ${e.detail})` : text)
+      if (!opts.silent && e.code !== 'aborted') store().toast(e.code === 'cancelled' ? 'info' : 'error', text)
       return e
     }
     transport = t
@@ -167,6 +260,7 @@ export async function connect(kind: TransportKind, opts: ConnectOptions = {}): P
     connectToast = hello ? null : { id: store().toast('success', text), label: t.label, at: performance.now() }
     if (hello) store().toast('success', text)
     startWatch(kind, env.os, baud)
+    checkAutoStart = kind !== 'simulator'
     void send(cmd.get())
     pingTimer = setInterval(sendAutoPing, 1000)
     return null
@@ -230,6 +324,8 @@ export async function disconnect() {
 }
 
 function handleClose(reason?: string, detail?: string) {
+  if (transport && transport.kind !== 'simulator') lastHwClose = { key: transport.linkKey, at: performance.now() }
+  checkAutoStart = false
   if (pingTimer) clearInterval(pingTimer)
   pingTimer = null
   autoPings.clear()
@@ -310,6 +406,10 @@ function handleFrame(f: Frame) {
   const s = store()
   switch (f.type) {
     case 'T':
+      if (checkAutoStart) {
+        checkAutoStart = false
+        noteAutoStart(f.state)
+      }
       telemetry.pushFrame(f)
       return
     case 'P': {
@@ -368,6 +468,21 @@ function handleFrame(f: Frame) {
       return
     }
   }
+}
+
+/**
+ * Con AUTO_START el carrito arranca solo al prenderse: si al conectar ya venía
+ * corriendo, se avisa (si no, el 3D moviéndose solo parece el simulador)
+ */
+function noteAutoStart(state: CarState) {
+  const text = RUNNING_STATES.includes(state)
+    ? 'El carrito ya venía corriendo (arranca solo al prenderlo). Presiona Stop o Espacio para detenerlo.'
+    : state === 'WAIT'
+      ? 'El carrito está por arrancar. Presiona Stop o Espacio para detenerlo.'
+      : null
+  if (!text) return
+  consoleLog.add('info', text)
+  store().toast('info', text)
 }
 
 // -------------------------------------------------------------- vueltas

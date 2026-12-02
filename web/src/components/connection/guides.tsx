@@ -79,8 +79,9 @@ export function OsGuide({ os }: { os: GuideOs }) {
                 al HC-05 y vuelve a buscar.
               </>,
               <>
-                Funcionaba y dejó de hacerlo tras apagar el carrito: en <B>Ajustes del Sistema → Bluetooth</B>, junto a HC-05 haz
-                clic en <B>(i) → Olvidar este dispositivo</B> (a veces hay que hacerlo dos veces) y vuelve a emparejarlo.
+                Funcionaba y dejó de hacerlo: espera unos segundos y vuelve a intentar. Si sigue, en{' '}
+                <B>Ajustes del Sistema → Bluetooth</B>, junto a HC-05 haz clic en <B>(i) → Olvidar este dispositivo</B> (a veces hay que
+                hacerlo dos veces) y vuelve a emparejarlo.
               </>,
               <>
                 HC-05 nunca aparece en Ajustes aunque el LED parpadea: tu módulo seguramente es Bluetooth LE. Usa{' '}
@@ -117,7 +118,8 @@ export function OsGuide({ os }: { os: GuideOs }) {
                 junto a HC-05. El entrante no recibe datos.
               </>,
               <>
-                Dejó de conectar: quita el HC-05 en <B>Dispositivos</B> y vuelve a emparejarlo.
+                Dejó de conectar: espera unos segundos y vuelve a intentar. Si sigue, quita el HC-05 en <B>Dispositivos</B> y vuelve a
+                emparejarlo.
               </>,
               <>
                 Si el HC-05 nunca aparece aunque el LED parpadea, tu módulo seguramente es Bluetooth LE: usa <B>Bluetooth LE</B>.
