@@ -361,6 +361,9 @@ function sendAutoPing() {
   void send(cmd.ping(token), false)
 }
 
+/** Último error de envío: si se repite (p. ej. en cada ping) se registra una sola vez */
+let lastSendError = ''
+
 export async function send(text: string, log = true): Promise<boolean> {
   if (!transport) {
     store().toast('error', 'No hay conexión con el carrito.')
@@ -369,9 +372,12 @@ export async function send(text: string, log = true): Promise<boolean> {
   try {
     await transport.write(text)
     if (log) consoleLog.add('out', text)
+    lastSendError = ''
     return true
   } catch (err) {
-    consoleLog.add('err', `No se pudo enviar: ${String(err)}`)
+    const msg = `No se pudo enviar: ${String(err)}`
+    if (msg !== lastSendError) consoleLog.add('err', msg)
+    lastSendError = msg
     return false
   }
 }

@@ -406,3 +406,30 @@ describe('BleTransport: reintento y cancelación', () => {
     expect(dev.connected).toBe(false)
   })
 })
+
+describe('findUart con DX-BT04-A (FFE1 solo notifica, FFE2 escribe)', () => {
+  it('elige FFE2 para escribir y FFE1 para notificar', async () => {
+    const { findUart } = await import('../BleTransport')
+    const mk = (uuid: string, p: Partial<BluetoothCharacteristicProperties>) =>
+      ({ uuid, properties: { read: false, write: false, writeWithoutResponse: false, notify: false, indicate: false, ...p } }) as unknown as BluetoothRemoteGATTCharacteristic
+    const ffe1 = mk('0000ffe1-0000-1000-8000-00805f9b34fb', { notify: true })
+    const ffe2 = mk('0000ffe2-0000-1000-8000-00805f9b34fb', { writeWithoutResponse: true })
+    const service = {
+      getCharacteristic: async (u: number | string) => {
+        if (u === 0xffe1) return ffe1
+        if (u === 0xffe2) return ffe2
+        throw new DOMException('no', 'NotFoundError')
+      },
+      getCharacteristics: async () => [ffe1, ffe2],
+    }
+    const server = {
+      getPrimaryService: async (u: number | string) => {
+        if (u === 0xffe0) return service
+        throw new DOMException('no', 'NotFoundError')
+      },
+    } as unknown as BluetoothRemoteGATTServer
+    const uart = await findUart(server)
+    expect(uart?.write).toBe(ffe2)
+    expect(uart?.notify).toBe(ffe1)
+  })
+})

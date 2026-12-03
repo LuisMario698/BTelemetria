@@ -21,7 +21,8 @@ export interface BleProfile {
 const NUS = (n: string) => `6e40000${n}-b5a3-f393-e0a9-e50e24dcca9e`
 
 export const BLE_PROFILES: readonly BleProfile[] = [
-  { name: 'HM-10 / AT-09 / BT05 / JDY / HC-08', service: 0xffe0, write: 0xffe1, notify: 0xffe1 },
+  { name: 'HM-10 / AT-09 / BT05 / JDY / HC-08 / BT04-A', service: 0xffe0, write: 0xffe1, notify: 0xffe1 },
+  { name: 'FFF0 (Feasycom y otros)', service: 0xfff0, write: 0xfff2, notify: 0xfff1 },
   { name: 'Nordic UART', service: NUS('1'), write: NUS('2'), notify: NUS('3') },
   {
     name: 'Microchip Transparent UART',
@@ -54,7 +55,14 @@ interface UartLink {
   notify: BluetoothRemoteGATTCharacteristic
 }
 
-/** Busca el primer perfil UART que exista en el dispositivo */
+const canWrite = (c: BluetoothRemoteGATTCharacteristic) => !!(c.properties?.writeWithoutResponse || c.properties?.write)
+const canNotify = (c: BluetoothRemoteGATTCharacteristic) => !!(c.properties?.notify || c.properties?.indicate)
+
+/**
+ * Busca el primer perfil UART que exista en el dispositivo. Las características
+ * se eligen por sus propiedades: en el DX-BT04-A, FFE1 solo notifica y la
+ * escritura va en FFE2 (escribir en FFE1 da "GATT operation not permitted").
+ */
 export async function findUart(server: BluetoothRemoteGATTServer): Promise<UartLink | null> {
   for (const profile of BLE_PROFILES) {
     let service: BluetoothRemoteGATTService
@@ -63,17 +71,23 @@ export async function findUart(server: BluetoothRemoteGATTServer): Promise<UartL
     } catch {
       continue
     }
-    try {
-      const write = await service.getCharacteristic(profile.write)
-      const notify = profile.notify === profile.write ? write : await service.getCharacteristic(profile.notify)
-      return { profile, write, notify }
-    } catch {
-      // Algunos clones usan otras características dentro del mismo servicio
-      const all = (await service.getCharacteristics?.().catch(() => [])) ?? []
-      const notify = all.find((c) => c.properties.notify || c.properties.indicate)
-      const write = all.find((c) => c.properties.writeWithoutResponse || c.properties.write)
-      if (notify && write) return { profile, write, notify }
+    const all = (await service.getCharacteristics?.().catch(() => [])) ?? []
+    const byUuid = async (uuid: BluetoothCharacteristicUUID) => {
+      try {
+        return await service.getCharacteristic(uuid)
+      } catch {
+        return null
+      }
     }
+    const preferredWrite = await byUuid(profile.write)
+    const preferredNotify = profile.notify === profile.write ? preferredWrite : await byUuid(profile.notify)
+    const write =
+      (preferredWrite && canWrite(preferredWrite) ? preferredWrite : null) ??
+      all.find((c) => canWrite(c) && c.uuid !== preferredNotify?.uuid) ??
+      all.find(canWrite) ??
+      null
+    const notify = (preferredNotify && canNotify(preferredNotify) ? preferredNotify : null) ?? all.find(canNotify) ?? null
+    if (write && notify) return { profile, write, notify }
   }
   return null
 }
