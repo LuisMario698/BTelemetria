@@ -1,7 +1,7 @@
 /**
- * - bluetooth: HC-05/HC-06 (Bluetooth clásico) por Web Serial RFCOMM
- * - ble: módulos Bluetooth LE (HM-10, AT-09, BT05, JDY) por Web Bluetooth
- * - serial: cualquier puerto serie (cable USB, cu.HC-05 en Mac, COM en Windows)
+ * - bluetooth: módulo Bluetooth clásico (HC-05, HC-06, BT04-A) por Web Serial RFCOMM
+ * - ble: módulos Bluetooth LE (HM-10, AT-09, BT05, JDY, lado LE del BT04-A) por Web Bluetooth
+ * - serial: cualquier puerto serie (cable USB, cu.HC-05 o cu.BT04-A en Mac, COM en Windows)
  * - simulator: carrito virtual
  */
 export type TransportKind = 'bluetooth' | 'ble' | 'serial' | 'simulator'
@@ -45,6 +45,8 @@ export interface OpenHooks {
   onProgress?: (text: string, detail?: string) => void
   /** Cancela la apertura (el usuario cerró el diálogo): no queda nada abierto */
   signal?: AbortSignal
+  /** Dato técnico de la apertura, en orden (dispositivo elegido, servicios BLE…) para el diagnóstico */
+  onDiagnostic?: (line: string) => void
 }
 
 export interface Transport {
@@ -55,6 +57,19 @@ export interface Transport {
   readonly linkKey?: LinkKey
   /** true mientras se cierra (por el usuario o porque se perdió el enlace) */
   readonly closing?: boolean
+  /**
+   * false si el módulo solo envía datos (BLE sin característica de escritura):
+   * los comandos no llegan. undefined = sí acepta.
+   */
+  readonly canWrite?: boolean
+  /** Avisos para el usuario tras conectar (p. ej. "no confirmó las notificaciones") */
+  readonly notices?: readonly string[]
+  /**
+   * Datos técnicos de la apertura para "Copiar diagnóstico" (dispositivo elegido,
+   * getInfo del puerto, servicios BLE). Se conservan aunque connect() falle; cada
+   * línea también va a OpenHooks.onDiagnostic en cuanto se sabe.
+   */
+  readonly diagnostics?: readonly string[]
   connect(): Promise<void>
   /** Cierra; si ya se está cerrando, espera a que termine */
   disconnect(): Promise<void>
@@ -89,13 +104,26 @@ export class TransportError extends Error {
    * el diálogo los muestra como lista
    */
   readonly steps?: readonly string[]
+  /**
+   * El puerto que no abrió es un enlace Bluetooth (RFCOMM, o el puerto del
+   * sistema como cu.BT04-A en Mac), no un cable USB: el diálogo ofrece Bluetooth LE
+   */
+  readonly bluetoothPort?: boolean
 
-  constructor(message: string, code: TransportErrorCode = 'unknown', hint?: string, detail?: string, steps?: readonly string[]) {
+  constructor(
+    message: string,
+    code: TransportErrorCode = 'unknown',
+    hint?: string,
+    detail?: string,
+    steps?: readonly string[],
+    extra: { bluetoothPort?: boolean } = {},
+  ) {
     super(message)
     this.name = 'TransportError'
     this.code = code
     this.hint = hint ?? steps?.join(' ')
     this.detail = detail
     this.steps = steps
+    if (extra.bluetoothPort) this.bluetoothPort = true
   }
 }

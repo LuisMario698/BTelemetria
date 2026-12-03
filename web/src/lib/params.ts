@@ -79,7 +79,7 @@ export const PARAM_GROUPS: ParamGroup[] = [
   {
     id: 'tele',
     title: 'Telemetría',
-    params: [{ key: 'rate', code: 'rate', label: 'Tramas/s', hint: 'Con el HC-05 a 9600 caben ~8 por segundo; a 115200, hasta 50.', min: 1, max: 50, step: 1, decimals: 0 }],
+    params: [{ key: 'rate', code: 'rate', label: 'Tramas/s', hint: 'Con el módulo Bluetooth a 9600 caben ~8 por segundo; a 115200, hasta 50.', min: 1, max: 50, step: 1, decimals: 0 }],
   },
 ]
 

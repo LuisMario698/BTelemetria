@@ -4,6 +4,7 @@ import type { ConsoleLine } from '../../lib/consoleLog'
 import { send } from '../../lib/link'
 import { cmd } from '../../lib/protocol/commands'
 import { useAppStore } from '../../store/useAppStore'
+import { CopyDiagnosticButton } from '../connection/CopyDiagnosticButton'
 import { Button } from '../layout/Button'
 import { Switch } from '../layout/Controls'
 import { IconSend, IconTrash } from '../layout/Icons'
@@ -61,8 +62,10 @@ export function SerialConsole() {
           <>
             <Switch checked={hideTelemetry} onChange={setHideTelemetry} label="Ocultar telemetría" title="Oculta las tramas $T" />
             <Switch checked={paused} onChange={setPaused} label="Pausar" />
-            <Button size="sm" variant="ghost" onClick={clearConsole} icon={<IconTrash width={14} height={14} />}>
-              Limpiar
+            <CopyDiagnosticButton compact />
+            {/* En pantallas angostas solo el ícono: así cabe junto a "Diagnóstico" */}
+            <Button size="sm" variant="ghost" onClick={clearConsole} icon={<IconTrash width={14} height={14} />} aria-label="Limpiar" title="Limpiar">
+              <span className="max-sm:hidden">Limpiar</span>
             </Button>
           </>
         }

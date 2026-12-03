@@ -5,6 +5,7 @@ import type { NoDataDiagnosis } from '../../lib/transport/health'
 import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../layout/Button'
 import { ConnectDialog } from './ConnectDialog'
+import { CopyDiagnosticButton } from './CopyDiagnosticButton'
 import { IconAlert, IconBluetooth, IconClose, IconUnplug } from './icons'
 
 /**
@@ -86,7 +87,8 @@ function NoDataAlert({ diagnosis }: { diagnosis: NoDataDiagnosis }) {
           </li>
         ))}
       </ol>
-      <div className="mt-3 flex justify-end gap-2">
+      <div className="mt-3 flex flex-wrap justify-end gap-2">
+        <CopyDiagnosticButton className="mr-auto" />
         <Button size="sm" variant="ghost" onClick={dismissNoData}>
           Ocultar
         </Button>

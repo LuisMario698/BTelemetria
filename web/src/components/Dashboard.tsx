@@ -125,11 +125,12 @@ function Viewport() {
 }
 
 /**
- * Cómo llegan los datos del carrito real. Un HC-05 elegido desde "Puerto serie"
+ * Cómo llegan los datos del carrito real. Un módulo Bluetooth elegido desde "Puerto serie"
  * sigue siendo Bluetooth (la etiqueta del puerto lo dice).
  */
 function realSource(kind: Exclude<TransportKind, 'simulator'>, label: string): { text: string; icon: 'bt' | 'usb' | 'port' } {
-  if (kind === 'ble') return { text: 'Bluetooth LE', icon: 'bt' }
+  // BLE: el nombre real del módulo ("BT04-A · Bluetooth LE")
+  if (kind === 'ble') return { text: label || 'Bluetooth LE', icon: 'bt' }
   if (kind === 'bluetooth' || label.startsWith(SPP_LABEL)) return { text: 'Bluetooth', icon: 'bt' }
   if (/USB/.test(label)) return { text: 'USB', icon: 'usb' }
   return { text: 'Puerto serie', icon: 'port' }
@@ -231,7 +232,7 @@ function ConnectCallout({ onHeight }: { onHeight: (px: number) => void }) {
         </p>
       ) : (
         <p className="min-w-0 truncate text-[13px] text-fg-2 max-sm:hidden">
-          Conecta el carrito #128<span className="max-xl:hidden"> por Bluetooth (HC-05) o por cable USB</span>.
+          Conecta el carrito #128<span className="max-xl:hidden"> por Bluetooth o por cable USB</span>.
         </p>
       )}
       {noApi && <Badge tone="warn">Usa Chrome o Edge de escritorio</Badge>}

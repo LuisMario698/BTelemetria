@@ -1,4 +1,4 @@
-import { APP_URL, type OsName } from '../env'
+import { APP_URL, DUAL_MODE_ASK, type OsName } from '../env'
 import { TransportError } from './Transport'
 
 /**
@@ -50,13 +50,13 @@ const GESTURE_HINT = 'Vuelve a presionar el botón; el navegador solo abre la li
 function pairHint(os: OsName): string {
   switch (os) {
     case 'mac':
-      return 'Si la lista salió vacía: empareja el HC-05 en Ajustes del Sistema → Bluetooth y da permiso de Bluetooth al navegador en Privacidad y seguridad → Bluetooth (luego ciérralo con ⌘Q y ábrelo).'
+      return 'Si la lista salió vacía: empareja tu módulo (HC-05, HC-06) en Ajustes del Sistema → Bluetooth y da permiso de Bluetooth al navegador en Privacidad y seguridad → Bluetooth (luego ciérralo con ⌘Q y ábrelo).'
     case 'windows':
-      return 'Si la lista salió vacía: empareja el HC-05 en Configuración → Bluetooth y dispositivos (en Windows 11, detección "Avanzado").'
+      return 'Si la lista salió vacía: empareja tu módulo (HC-05, BT04-A…) en Configuración → Bluetooth y dispositivos (en Windows 11, detección "Avanzado").'
     case 'android':
-      return 'Si la lista salió vacía: empareja el HC-05 en Ajustes → Bluetooth (PIN 1234).'
+      return 'Si la lista salió vacía: empareja tu módulo (HC-05, BT04-A…) en Ajustes → Bluetooth (PIN 1234).'
     default:
-      return 'Si la lista salió vacía: empareja el HC-05 en los ajustes de Bluetooth del sistema (PIN 1234).'
+      return 'Si la lista salió vacía: empareja tu módulo (HC-05, BT04-A…) en los ajustes de Bluetooth del sistema (PIN 1234).'
   }
 }
 
@@ -84,7 +84,7 @@ export function mapSerialRequestError(err: unknown, os: OsName, mode: SerialPick
       'cancelled',
       mode === 'bluetooth'
         ? pairHint(os)
-        : 'Si no aparece ningún puerto: usa un cable USB de datos, o empareja el HC-05 para que el sistema cree su puerto.',
+        : 'Si no aparece ningún puerto: usa un cable USB de datos, o empareja el módulo Bluetooth para que el sistema cree su puerto.',
     )
   }
   const common = commonRequestError(e)
@@ -107,7 +107,7 @@ export function mapSerialRequestError(err: unknown, os: OsName, mode: SerialPick
 /**
  * Fallos de port.open() que vale la pena reintentar en Bluetooth clásico: el
  * NetworkError de RFCOMM ("Failed to open serial port.") suele pasar cuando el
- * HC-05 o macOS aún no sueltan el enlace anterior. No se reintenta si el puerto
+ * módulo o macOS aún no sueltan el enlace anterior. No se reintenta si el puerto
  * ya está abierto ni si es un problema de permisos o de opciones.
  */
 export function isRetryableOpenError(err: unknown): boolean {
@@ -119,19 +119,27 @@ export function isRetryableGattError(err: unknown): boolean {
   return asErr(err).name === 'NetworkError'
 }
 
-/** Pasos cuando el HC-05 no responde al abrir, de la causa más común a la menos */
+/**
+ * Paso para los módulos dobles (clásico + LE) en Mac: ahí el RFCOMM de Chrome
+ * falla seguido y por Bluetooth LE no hace falta emparejar. Va primero: es lo
+ * que propone el botón principal del aviso.
+ */
+export const DUAL_MODE_MAC_STEP = `${DUAL_MODE_ASK} Usa Bluetooth LE, sin emparejar. Si ahí no aparece, olvídalo antes en Ajustes del Sistema → Bluetooth.`
+
+/** Pasos cuando el módulo clásico no responde al abrir, de la causa más común a la menos */
 export function btOpenSteps(os: OsName): string[] {
   const forget =
     os === 'mac'
-      ? 'Si sigue, en Ajustes del Sistema → Bluetooth, junto a HC-05 haz clic en (i) → Olvidar este dispositivo y vuelve a emparejarlo.'
+      ? 'Si es HC-05 o HC-06 y sigue: en Ajustes del Sistema → Bluetooth, junto al módulo haz clic en (i) → Olvidar este dispositivo y vuelve a emparejarlo (PIN 1234).'
       : os === 'windows'
-        ? 'Si sigue, en Configuración → Bluetooth y dispositivos, quita el HC-05 y vuelve a emparejarlo.'
+        ? 'Si sigue, en Configuración → Bluetooth y dispositivos, quita el módulo y vuelve a emparejarlo (PIN 1234).'
         : os === 'android'
-          ? 'Si sigue, en Ajustes → Bluetooth, olvida el HC-05 y vuelve a emparejarlo (PIN 1234).'
-          : 'Si sigue, quita el HC-05 de los dispositivos Bluetooth del sistema y vuelve a emparejarlo.'
+          ? 'Si sigue, en Ajustes → Bluetooth, olvida el módulo y vuelve a emparejarlo (PIN 1234).'
+          : 'Si sigue, quita el módulo de los dispositivos Bluetooth del sistema y vuelve a emparejarlo (PIN 1234).'
   return [
+    ...(os === 'mac' ? [DUAL_MODE_MAC_STEP] : []),
     'Revisa que el carrito esté prendido y cerca. Si lo acabas de prender o de desconectar, espera unos 5 s y vuelve a intentar.',
-    'El HC-05 acepta una sola conexión. Si su LED da dos parpadeos seguidos y una pausa, ya está conectado: desconéctalo del celular, o cierra el Monitor Serie de Arduino u otro navegador.',
+    'El módulo acepta una sola conexión. Si su LED queda fijo, o da dos parpadeos seguidos y una pausa, ya está conectado: desconéctalo del celular, o cierra el Monitor Serie de Arduino u otro navegador.',
     forget,
   ]
 }
@@ -140,7 +148,7 @@ export function btOpenSteps(os: OsName): string[] {
  * Fallo de port.open(). `attempts` es cuántos intentos se hicieron (con los
  * reintentos de Bluetooth): el título lo dice para que no se reintente en bucle.
  */
-export function mapSerialOpenError(err: unknown, os: OsName, kind: 'bluetooth' | 'serial', attempts = 1): TransportError {
+export function mapSerialOpenError(err: unknown, os: OsName, kind: 'bluetooth' | 'serial', attempts = 1, bluetoothPort = false): TransportError {
   const e = asErr(err)
   if (e.name === 'InvalidStateError') {
     return new TransportError(
@@ -151,17 +159,17 @@ export function mapSerialOpenError(err: unknown, os: OsName, kind: 'bluetooth' |
   }
   const tries = attempts > 1 ? ` después de ${attempts} intentos` : ''
   if (kind === 'bluetooth') {
-    return new TransportError(`El HC-05 no respondió${tries}.`, 'open-failed', undefined, errorText(err), btOpenSteps(os))
+    return new TransportError(`El módulo Bluetooth no respondió${tries}.`, 'open-failed', undefined, errorText(err), btOpenSteps(os), { bluetoothPort: true })
   }
   const serialHint =
     os === 'windows'
       ? 'Puede que otro programa tenga el puerto (Monitor Serie del IDE de Arduino, otra pestaña). Si es Bluetooth, elige el COM saliente y revisa que el carrito esté prendido y cerca.'
       : os === 'mac'
-        ? 'Puede que otro programa tenga el puerto ("Resource busy"): cierra el Monitor Serie del IDE de Arduino. Si es cu.HC-05, revisa que el carrito esté prendido y cerca.'
+        ? 'Puede que otro programa tenga el puerto ("Resource busy"): cierra el Monitor Serie del IDE de Arduino. Si es el puerto Bluetooth (cu.HC-05, cu.BT04-A…), revisa que el carrito esté prendido y cerca.'
         : os === 'linux'
           ? 'Puede que otro programa tenga el puerto, o que tu usuario no esté en el grupo dialout.'
           : 'Puede que otro programa tenga el puerto (Monitor Serie del IDE de Arduino).'
-  return new TransportError(`No se pudo abrir el puerto${tries}.`, 'open-failed', serialHint, errorText(err))
+  return new TransportError(`No se pudo abrir el puerto${tries}.`, 'open-failed', serialHint, errorText(err), undefined, { bluetoothPort })
 }
 
 /** Fallo de Web Bluetooth (requestDevice, gatt.connect, servicios) */
@@ -198,13 +206,13 @@ export function mapBleError(err: unknown, os: OsName, stage: 'request' | 'connec
       return new TransportError(
         'No se eligió ningún dispositivo.',
         'cancelled',
-        'Los módulos BLE no se emparejan: aparecen directo en la lista con nombres como HMSoft, BT05, MLT-BT05, CC41-A, AT-09 o JDY-08.',
+        'Los módulos BLE no se emparejan: aparecen directo en la lista con nombres como BT04-A, HMSoft, BT05, MLT-BT05, CC41-A, AT-09 o JDY-08.',
       )
     }
     return new TransportError(
       'El dispositivo no tiene un servicio UART conocido.',
       'no-service',
-      'Elige el módulo del carrito. Si es un HC-05 o HC-06, es Bluetooth clásico: usa esa opción.',
+      'Elige el módulo del carrito. Si es HC-05 o HC-06, es solo Bluetooth clásico: usa esa opción.',
     )
   }
   const common = commonRequestError(e)
@@ -213,7 +221,9 @@ export function mapBleError(err: unknown, os: OsName, stage: 'request' | 'connec
     return new TransportError(
       'El módulo Bluetooth LE no respondió.',
       'open-failed',
-      'Revisa que el carrito esté encendido y cerca, y que el módulo no esté conectado a otro equipo (celular o LightBlue).',
+      os === 'mac'
+        ? 'Revisa que el carrito esté encendido y cerca, y que el módulo no esté conectado a otro equipo (celular o LightBlue). Si lo emparejaste en Ajustes del Sistema → Bluetooth, olvídalo: el enlace clásico puede ocuparlo.'
+        : 'Revisa que el carrito esté encendido y cerca, y que el módulo no esté conectado a otro equipo (celular o LightBlue).',
       errorText(err),
     )
   }

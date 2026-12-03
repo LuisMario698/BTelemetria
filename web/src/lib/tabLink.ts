@@ -1,18 +1,19 @@
 import { throwIfAborted, untilAborted, wait } from './transport/retry'
 
 /**
- * Coordinación entre pestañas de BTelemetría para el HC-05, que solo acepta un
+ * Coordinación entre pestañas de BTelemetría para el módulo Bluetooth, que solo acepta un
  * enlace a la vez: antes de abrir un transporte de hardware, la pestaña que
  * conecta pide a las demás que suelten ese mismo dispositivo.
  *
  *  1. La que conecta manda 'release-request' con la huella del dispositivo
  *     (LinkKey), después del selector del navegador.
  *  2. Las que tienen conectado ese dispositivo responden 'holding' de inmediato,
- *     se desconectan y responden 'released' al terminar. Las que tienen otro
- *     (otro cable USB, un módulo BLE) no hacen nada.
+ *     se desconectan y responden 'released' al terminar. Cualquier enlace
+ *     Bluetooth (clásico o LE) choca con otro Bluetooth: ver linksConflict. Las
+ *     que tienen otro (otro cable USB) no hacen nada.
  *  3. La que conecta espera HOLDING_WINDOW_MS por respuestas. Si alguna tenía el
  *     carrito, espera los 'released' (tope RELEASE_TIMEOUT_MS) y RELEASE_GRACE_MS
- *     más para que el HC-05 acepte el nuevo enlace. Sin respuestas sigue de inmediato.
+ *     más para que el módulo acepte el nuevo enlace. Sin respuestas sigue de inmediato.
  *
  * Sin BroadcastChannel todo es no-op.
  */
@@ -79,6 +80,21 @@ export interface TabLink {
   /** Pide a las demás pestañas que suelten ese dispositivo y espera a que lo hagan */
   requestRelease(opts?: ReleaseOptions): Promise<ReleaseResult>
   close(): void
+}
+
+/** Huella de un enlace Bluetooth (clásico 'spp' o LE 'ble:…') */
+const isRadioKey = (key: string) => key === 'spp' || key === 'ble' || key.startsWith('ble:')
+
+/**
+ * ¿Abrir `requested` choca con el enlace `held` de otra pestaña? Sí si es el
+ * mismo, y también si los dos son Bluetooth (clásico o LE): un módulo doble como
+ * el BT04-A acepta un solo enlace de cualquiera de los dos tipos, y sus huellas
+ * clásica y LE son distintas. Con un solo carrito, soltar de más cuesta poco.
+ * Sin huella (pestaña de una versión anterior), cualquier hardware choca.
+ */
+export function linksConflict(requested: string | undefined, held: string | undefined): boolean {
+  if (!requested || !held || requested === held) return true
+  return isRadioKey(requested) && isRadioKey(held)
 }
 
 function randomId(): string {
@@ -194,7 +210,7 @@ export function createTabLink(options: TabLinkOptions): TabLink {
             clearTimeout(timer)
           }
         }
-        // El HC-05 tarda un poco en aceptar un enlace nuevo después de cerrar el anterior
+        // El módulo tarda un poco en aceptar un enlace nuevo después de cerrar el anterior
         await wait(opts.graceMs ?? RELEASE_GRACE_MS, signal)
         return { holders: holders.size, released: released.size }
       } finally {

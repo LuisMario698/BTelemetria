@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BLE_CHUNK_SIZE, BleTransport, buildBleRequestOptions, chunkBytes } from '../BleTransport'
+import { BLE_CHUNK_SIZE, BLE_PROFILES, BleTransport, buildBleRequestOptions, chunkBytes, findUart, noUartError, shortUuid } from '../BleTransport'
 import { TransportError } from '../Transport'
 
 // ------------------------------------------------------------- Web Bluetooth falso
@@ -13,11 +13,14 @@ class FakeChar extends EventTarget {
   readonly withoutResponse: boolean
   private busy = false
 
-  constructor(uuid: string, opts: { writeWithoutResponse?: boolean; hasNewMethods?: boolean } = {}) {
+  constructor(
+    uuid: string,
+    opts: { writeWithoutResponse?: boolean; hasNewMethods?: boolean; props?: Partial<BluetoothCharacteristicProperties> } = {},
+  ) {
     super()
     this.uuid = uuid
     this.withoutResponse = opts.writeWithoutResponse ?? true
-    this.properties = { read: true, write: true, writeWithoutResponse: this.withoutResponse, notify: true, indicate: false }
+    this.properties = { read: true, write: true, writeWithoutResponse: this.withoutResponse, notify: true, indicate: false, ...opts.props }
     if (opts.hasNewMethods === false) {
       // Chrome viejo: solo writeValue
       Object.defineProperty(this, 'writeValueWithoutResponse', { value: undefined })
@@ -71,6 +74,9 @@ class FakeService {
     if (!c) throw new DOMException('No Characteristics matching UUID found in Service.', 'NotFoundError')
     return c as unknown as BluetoothRemoteGATTCharacteristic
   }
+  async getCharacteristics() {
+    return [...this.chars.values()] as unknown as BluetoothRemoteGATTCharacteristic[]
+  }
 }
 
 function norm(uuid: BluetoothServiceUUID): string {
@@ -83,6 +89,8 @@ class FakeDevice extends EventTarget {
   readonly gatt: BluetoothRemoteGATTServer
   readonly services: Map<string, FakeService>
   connected = false
+  /** Servicios que la página declaró en optionalServices (Chrome solo deja ver esos) */
+  allowed: Set<string> | null = null
 
   constructor(name: string, services: FakeService[]) {
     super()
@@ -114,9 +122,18 @@ function makeGatt(dev: FakeDevice): BluetoothRemoteGATTServer {
       dev.dispatchEvent(new Event('gattserverdisconnected'))
     },
     async getPrimaryService(uuid: BluetoothServiceUUID) {
+      if (!dev.connected) throw new DOMException('GATT Server is disconnected. Cannot retrieve services.', 'NetworkError')
+      if (dev.allowed && !dev.allowed.has(norm(uuid))) {
+        throw new DOMException("Origin is not allowed to access the service. Tip: Add the service UUID to 'optionalServices'.", 'SecurityError')
+      }
       const s = dev.services.get(norm(uuid))
       if (!s) throw new DOMException(`No Services matching UUID ${norm(uuid)} found in Device.`, 'NotFoundError')
       return s as unknown as BluetoothRemoteGATTService
+    },
+    async getPrimaryServices() {
+      const list = [...dev.services.values()].filter((s) => !dev.allowed || dev.allowed.has(s.uuid))
+      if (!list.length) throw new DOMException('No Services found in device.', 'NotFoundError')
+      return list as unknown as BluetoothRemoteGATTService[]
     },
   }
   return gatt
@@ -129,6 +146,7 @@ function fakeBluetooth(device: FakeDevice | Error) {
     async requestDevice(opts: RequestDeviceOptions) {
       calls.push(opts)
       if (device instanceof Error) throw device
+      device.allowed = new Set((opts.optionalServices ?? []).map(norm))
       return device as unknown as BluetoothDevice
     },
   }
@@ -175,7 +193,7 @@ describe('BleTransport', () => {
     expect(opts.optionalServices).toContain(0xffe0)
     expect(opts.optionalServices).toContain(NUS)
     expect(buildBleRequestOptions().filters).toBeUndefined()
-    expect(t.label).toBe('BT05 · BLE')
+    expect(t.label).toBe('BT05 · Bluetooth LE')
     expect(char.notifying).toBe(true)
   })
 
@@ -404,5 +422,243 @@ describe('BleTransport: reintento y cancelación', () => {
     await Promise.all([first, second])
     expect(closes).toEqual([undefined])
     expect(dev.connected).toBe(false)
+  })
+})
+
+// ------------------------------------------------------------- módulos chinos (BT04-A y clones)
+
+const u = (n: number) => norm(n)
+/** Solo notifica (TX del módulo) */
+const notifyOnly = (uuid: string) => new FakeChar(uuid, { props: { write: false, writeWithoutResponse: false, notify: true } })
+/** Solo recibe (RX del módulo) */
+const writeOnly = (uuid: string) => new FakeChar(uuid, { props: { read: false, notify: false, write: true, writeWithoutResponse: true } })
+
+describe('BleTransport: perfiles de módulos chinos', () => {
+  it('pide en optionalServices todos los servicios de los perfiles (también los de escritura aparte) y Device Information', () => {
+    const opts = buildBleRequestOptions()
+    expect(opts.acceptAllDevices).toBe(true)
+    const listed = new Set((opts.optionalServices ?? []).map(norm))
+    for (const p of BLE_PROFILES) {
+      expect(listed.has(norm(p.service))).toBe(true)
+      if (p.writeService !== undefined) expect(listed.has(norm(p.writeService))).toBe(true)
+    }
+    for (const svc of [0xffe0, 0xffe5, 0xfff0, 0x180a, NUS, '49535343-fe7d-4ae5-8fa9-9fafd205e455']) expect(listed.has(norm(svc))).toBe(true)
+    // Sin repetidos
+    expect(listed.size).toBe(opts.optionalServices?.length)
+  })
+
+  it('DX-BT04-A: recibe de FFE1 (notify) y escribe en FFE2', async () => {
+    const ffe1 = notifyOnly(u(0xffe1))
+    const ffe2 = writeOnly(u(0xffe2))
+    const { t, data } = setup(new FakeDevice('BT04-A', [new FakeService(HM10, [ffe1, ffe2])]))
+    await t.connect()
+    expect(t.label).toBe('BT04-A · Bluetooth LE')
+    expect(t.profile?.name).toMatch(/^FFE0/)
+    expect(ffe1.notifying).toBe(true)
+    await t.write('$SET,vrecta,120*4A\n$GET*47\n')
+    expect(ffe1.writes).toEqual([])
+    expect(ffe2.writes.every((w) => w.method === 'withoutResponse' && w.bytes.length <= BLE_CHUNK_SIZE)).toBe(true)
+    expect(new TextDecoder().decode(new Uint8Array(ffe2.writes.flatMap((w) => w.bytes)))).toBe('$SET,vrecta,120*4A\n$GET*47\n')
+    ffe1.notify([...new TextEncoder().encode('$L,Listo*00\n')])
+    expect(data.join('')).toBe('$L,Listo*00\n')
+    expect(t.canWrite).toBe(true)
+    expect(t.diagnostics.join('\n')).toMatch(/Dispositivo BLE: "BT04-A"[\s\S]*recibe de ffe1 \(read\/notify\); escribe en ffe2 \(write\/writeNoResp\)/)
+  })
+
+  it('HM-10 (FFE1 para todo) sigue escribiendo en FFE1 aunque el perfil prefiera FFE2', async () => {
+    const ffe1 = new FakeChar(HM10_CHAR)
+    const { t } = setup(new FakeDevice('HMSoft', [new FakeService(HM10, [ffe1])]))
+    await t.connect()
+    await t.write('$STOP*0F\n')
+    expect(ffe1.writes.length).toBe(1)
+  })
+
+  it('servicios divididos: escribe en FFE9 (servicio FFE5) y recibe de FFE4 (servicio FFE0)', async () => {
+    const ffe4 = notifyOnly(u(0xffe4))
+    const ffe9 = writeOnly(u(0xffe9))
+    const dev = new FakeDevice('BLE-SPP', [new FakeService(HM10, [ffe4]), new FakeService(u(0xffe5), [ffe9])])
+    const { t } = setup(dev)
+    await t.connect()
+    expect(t.profile?.name).toMatch(/FFE5/)
+    expect(ffe4.notifying).toBe(true)
+    await t.write('$GET*47\n')
+    expect(ffe9.writes.length).toBe(1)
+  })
+
+  it('FFF0: escribe en FFF2 y recibe de FFF1', async () => {
+    const fff1 = notifyOnly(u(0xfff1))
+    const fff2 = writeOnly(u(0xfff2))
+    const { t } = setup(new FakeDevice('FSC-BT', [new FakeService(u(0xfff0), [fff1, fff2])]))
+    await t.connect()
+    await t.write('$GET*47\n')
+    expect(fff2.writes.length).toBe(1)
+    expect(fff1.notifying).toBe(true)
+  })
+
+  it('características distintas a las esperadas: las elige por sus propiedades', async () => {
+    const rx = notifyOnly('0000abc1-0000-1000-8000-00805f9b34fb')
+    const tx = writeOnly('0000abc2-0000-1000-8000-00805f9b34fb')
+    // FFE1 existe pero solo se lee: no sirve para notificar ni para escribir
+    const ro = new FakeChar(HM10_CHAR, { props: { notify: false, write: false, writeWithoutResponse: false } })
+    const { t } = setup(new FakeDevice('BT04-A', [new FakeService(HM10, [ro, rx, tx])]))
+    await t.connect()
+    expect(rx.notifying).toBe(true)
+    await t.write('$GET*47\n')
+    expect(tx.writes.length).toBe(1)
+    expect(ro.writes.length).toBe(0)
+  })
+
+  it('notificar y escribir en servicios conocidos distintos: los combina', async () => {
+    const ffe1 = notifyOnly(HM10_CHAR)
+    const fff2 = writeOnly(u(0xfff2))
+    const { t } = setup(new FakeDevice('Clon', [new FakeService(HM10, [ffe1]), new FakeService(u(0xfff0), [fff2])]))
+    await t.connect()
+    expect(t.profile?.name).toMatch(/propiedades/)
+    await t.write('$GET*47\n')
+    expect(fff2.writes.length).toBe(1)
+  })
+
+  it('solo notifica: conecta en modo solo lectura y avisa que los comandos no llegan', async () => {
+    const ffe1 = notifyOnly(HM10_CHAR)
+    const { t, data } = setup(new FakeDevice('BT04-A', [new FakeService(HM10, [ffe1])]))
+    await t.connect()
+    expect(t.canWrite).toBe(false)
+    expect(t.notices.join(' ')).toMatch(/solo envía datos/)
+    ffe1.notify([...new TextEncoder().encode('$T*00\n')])
+    expect(data.join('')).toBe('$T*00\n')
+    await expect(t.write('$GET*47\n')).rejects.toMatchObject({ code: 'no-service' })
+  })
+
+  it('sin perfil conocido: no-service y el detalle lista los servicios visibles (no los que no se pidieron)', async () => {
+    const dev = new FakeDevice('BT04-A', [
+      new FakeService(HM10, [new FakeChar(u(0xffe3), { props: { notify: false, write: false, writeWithoutResponse: false } })]),
+      new FakeService(u(0x180a), [new FakeChar(u(0x2a29), { props: { notify: false, write: false, writeWithoutResponse: false } })]),
+      new FakeService(norm(0x180f), [new FakeChar(u(0x2a19))]),
+    ])
+    const { t } = setup(dev)
+    const err = await t.connect().then(
+      () => null,
+      (e: unknown) => e as TransportError,
+    )
+    // Ya eligió su BT04-A: no se le pide "elige el módulo del carrito"
+    expect(err).toMatchObject({ code: 'no-service', message: 'Tu BT04-A usa un servicio Bluetooth LE que la página no conoce.' })
+    expect(err?.detail).toBe('Servicios BLE visibles: ffe0: ffe3 (read) · 180a: 2a29 (read)')
+    expect(err?.hint).toMatch(/copia el diagnóstico/)
+    expect(err?.hint).not.toMatch(/Elige el módulo/)
+    expect(err?.hint).toMatch(/nRF Connect o LightBlue/)
+    expect(t.diagnostics.join('\n')).toContain('Servicios BLE visibles: ffe0: ffe3 (read)')
+    // El diagnóstico explica por qué no aparece el servicio real del módulo
+    expect(t.diagnostics.join('\n')).toMatch(/solo muestra los servicios que la página conoce/)
+    expect(dev.connected).toBe(false)
+  })
+
+  it('si el módulo se cae mientras busca los servicios: "no respondió", no "sin servicio"', async () => {
+    const dev = new FakeDevice('BT04-A', [new FakeService(HM10, [new FakeChar(HM10_CHAR)])])
+    dev.gatt.getPrimaryService = async () => {
+      dev.drop()
+      throw new DOMException('GATT Server is disconnected. Cannot retrieve services.', 'NetworkError')
+    }
+    const { t } = setup(dev)
+    await expect(t.connect()).rejects.toMatchObject({ code: 'open-failed' })
+  })
+
+  it('startNotifications() que nunca responde: sigue tras el tope, con aviso', async () => {
+    const char = new FakeChar(HM10_CHAR)
+    char.startNotifications = () => new Promise<BluetoothRemoteGATTCharacteristic>(() => {})
+    const dev = new FakeDevice('BT04-A', [new FakeService(HM10, [char])])
+    const data: string[] = []
+    const t = new BleTransport({ onData: (c) => data.push(c), onClose: () => {} }, { bluetooth: fakeBluetooth(dev), os: 'mac', notifyTimeoutMs: 10 })
+    await t.connect()
+    expect(t.notices.join(' ')).toMatch(/no confirmó las notificaciones/)
+    char.notify([...new TextEncoder().encode('$T*00\n')])
+    expect(data.join('')).toBe('$T*00\n')
+  })
+
+  it('con otro nombre, el error pide elegir el módulo del carrito', () => {
+    const e = noUartError('Mi Banda', 'ninguno de los servicios conocidos')
+    expect(e.message).toBe('Mi Banda no tiene un servicio UART conocido.')
+    expect(e.hint).toMatch(/^Elige el módulo del carrito \(BT04-A/)
+    for (const name of ['BT04-A', 'DX-BT04-A', 'BT04-E', 'HMSoft', 'BT05', 'MLT-BT05', 'JDY-08', 'AT-09']) {
+      expect(noUartError(name, '').message).toMatch(/^Tu /)
+    }
+  })
+
+  it('JDY-08: escribe en FFE1, no en FFE2 (en los JDY, FFE2 configura el módulo)', async () => {
+    const ffe1 = new FakeChar(HM10_CHAR)
+    const ffe2 = writeOnly(u(0xffe2))
+    const { t } = setup(new FakeDevice('JDY-08', [new FakeService(HM10, [ffe1, ffe2])]))
+    await t.connect()
+    await t.write('$GET*47\n')
+    expect(ffe1.writes.length).toBe(1)
+    expect(ffe2.writes.length).toBe(0)
+  })
+
+  it('BT04-A con FFE1 que también acepta escritura: sigue escribiendo en FFE2 (el UART del DX-BT04)', async () => {
+    const ffe1 = new FakeChar(HM10_CHAR)
+    const ffe2 = writeOnly(u(0xffe2))
+    const { t } = setup(new FakeDevice('BT04-A', [new FakeService(HM10, [ffe1, ffe2])]))
+    await t.connect()
+    await t.write('$GET*47\n')
+    expect(ffe2.writes.length).toBe(1)
+    expect(ffe1.writes.length).toBe(0)
+  })
+
+  it('si el módulo se cae mientras busca una característica (NotFoundError): "se desconectó", no "sin servicio"', async () => {
+    const svc = new FakeService(HM10, [notifyOnly(HM10_CHAR), writeOnly(u(0xffe2))])
+    const dev = new FakeDevice('BT04-A', [svc])
+    const orig = svc.getCharacteristic.bind(svc)
+    svc.getCharacteristic = async (x: BluetoothCharacteristicUUID) => {
+      dev.drop()
+      return orig(x)
+    }
+    const { t } = setup(dev)
+    await expect(t.connect()).rejects.toMatchObject({ code: 'open-failed', message: 'El módulo Bluetooth LE se desconectó mientras se abría la conexión.' })
+  })
+
+  it('tras conectar, el diagnóstico lista todos los servicios y características visibles', async () => {
+    const ffe1 = notifyOnly(HM10_CHAR)
+    const ffe2 = writeOnly(u(0xffe2))
+    const dev = new FakeDevice('BT04-A', [new FakeService(HM10, [ffe1, ffe2])])
+    const lines: string[] = []
+    const t = new BleTransport({ onData: () => {}, onClose: () => {} }, { bluetooth: fakeBluetooth(dev), os: 'mac', onDiagnostic: (l) => lines.push(l) })
+    await t.connect()
+    await new Promise((r) => setTimeout(r, 5))
+    expect(lines.join('\n')).toContain('Servicios BLE visibles: ffe0: ffe1 (read/notify), ffe2 (write/writeNoResp)')
+    expect(t.deviceName).toBe('BT04-A')
+    expect(t.deviceId).toBe('dev1')
+  })
+
+  it('desconectar no se cuelga si stopNotifications() (y la última escritura) nunca responden', async () => {
+    const char = new FakeChar(HM10_CHAR)
+    const never = () => new Promise<never>(() => {})
+    char.startNotifications = never
+    char.stopNotifications = never
+    const dev = new FakeDevice('BT04-A', [new FakeService(HM10, [char])])
+    const closes: (string | undefined)[] = []
+    const t = new BleTransport(
+      { onData: () => {}, onClose: (r) => closes.push(r) },
+      { bluetooth: fakeBluetooth(dev), os: 'mac', notifyTimeoutMs: 10, closeStepTimeoutMs: 20 },
+    )
+    await t.connect()
+    expect(t.notices.join(' ')).toMatch(/no confirmó las notificaciones/)
+    // Una escritura con respuesta que el módulo nunca confirma
+    char.writeValueWithoutResponse = never
+    void t.write('$GET*47\n').catch(() => undefined)
+    const r = await Promise.race([t.disconnect().then(() => 'ok'), new Promise((res) => setTimeout(() => res('HANG'), 500))])
+    expect(r).toBe('ok')
+    expect(closes).toEqual([undefined])
+    expect(dev.connected).toBe(false)
+  })
+
+  it('findUart sin nada que notifique devuelve null', async () => {
+    const dev = new FakeDevice('X', [new FakeService(HM10, [writeOnly(u(0xffe2))])])
+    dev.connected = true
+    expect(await findUart(dev.gatt)).toBeNull()
+  })
+
+  it('shortUuid acorta los UUID del rango Bluetooth SIG', () => {
+    expect(shortUuid(0xffe0)).toBe('ffe0')
+    expect(shortUuid('0000FFE1-0000-1000-8000-00805F9B34FB')).toBe('ffe1')
+    expect(shortUuid(NUS)).toBe(NUS)
   })
 })

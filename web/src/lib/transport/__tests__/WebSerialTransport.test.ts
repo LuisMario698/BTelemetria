@@ -104,7 +104,7 @@ describe('buildRequestOptions', () => {
 
 describe('describePort', () => {
   it('nombra los puertos conocidos', () => {
-    expect(describePort({ bluetoothServiceClassId: SPP_UUID })).toBe('HC-05 · Bluetooth')
+    expect(describePort({ bluetoothServiceClassId: SPP_UUID })).toBe('Módulo Bluetooth (SPP)')
     expect(describePort({ usbVendorId: 0x1a86, usbProductId: 0x7523 })).toBe('Arduino Nano · USB (CH340)')
     expect(describePort({ usbVendorId: 0x1234, usbProductId: 0x5678 })).toBe('USB 1234:5678')
     expect(describePort({}, 'mac')).toBe('Puerto serie (cu.*)')
@@ -123,11 +123,11 @@ describe('portLinkKey', () => {
 })
 
 describe('listKnownPorts', () => {
-  it('pone primero los HC-05 autorizados', async () => {
+  it('pone primero los módulos Bluetooth autorizados', async () => {
     const usb = new FakePort({ usbVendorId: 0x1a86 })
     const bt = new FakePort({ bluetoothServiceClassId: SPP_UUID })
     const list = await listKnownPorts('mac', fakeSerial([usb, bt]))
-    expect(list.map((p) => p.label)).toEqual(['HC-05 · Bluetooth', 'Arduino Nano · USB (CH340)'])
+    expect(list.map((p) => p.label)).toEqual(['Módulo Bluetooth (SPP)', 'Arduino Nano · USB (CH340)'])
     expect(list[0].bluetooth).toBe(true)
   })
 
@@ -135,7 +135,7 @@ describe('listKnownPorts', () => {
     const a = new FakePort({ bluetoothServiceClassId: SPP_UUID })
     const b = new FakePort({ bluetoothServiceClassId: SPP_UUID })
     const list = await listKnownPorts('windows', fakeSerial([a, b]))
-    expect(list.map((p) => p.label)).toEqual(['HC-05 · Bluetooth · 1', 'HC-05 · Bluetooth · 2'])
+    expect(list.map((p) => p.label)).toEqual(['Módulo Bluetooth (SPP) · 1', 'Módulo Bluetooth (SPP) · 2'])
   })
 
   it('si getPorts falla (iframe) devuelve una lista vacía', async () => {
@@ -253,8 +253,8 @@ describe('WebSerialTransport: reintentos de apertura', () => {
     expect(port.openCalls).toBe(3)
     expect(err).toBeInstanceOf(TransportError)
     // El título dice que ya se reintentó: no es un fallo pasajero
-    expect(err).toMatchObject({ code: 'open-failed', message: 'El HC-05 no respondió después de 3 intentos.' })
-    expect((err as TransportError).steps?.[2]).toContain('Ajustes del Sistema')
+    expect(err).toMatchObject({ code: 'open-failed', message: 'El módulo Bluetooth no respondió después de 3 intentos.' })
+    expect((err as TransportError).steps?.[3]).toContain('Ajustes del Sistema')
     expect(port.opened).toBeNull()
   })
 
@@ -415,7 +415,7 @@ describe('WebSerialTransport: reintentos de apertura', () => {
       retryBudgetMs: 65,
       onProgress: (text) => progress.push(text),
     })
-    await expect(t.connect()).rejects.toMatchObject({ code: 'open-failed', message: 'El HC-05 no respondió después de 2 intentos.' })
+    await expect(t.connect()).rejects.toMatchObject({ code: 'open-failed', message: 'El módulo Bluetooth no respondió después de 2 intentos.' })
     expect(port.openCalls).toBe(2)
     expect(progress).toEqual(['No respondió. Intento 2 de 3…'])
   })
@@ -429,7 +429,7 @@ describe('WebSerialTransport: reintentos de apertura', () => {
       return open(o)
     }
     const t = new WebSerialTransport('bluetooth', noEvents, { serial: fakeSerial([], port), os: 'mac', retryDelaysMs: [1, 1], retryBudgetMs: 10 })
-    await expect(t.connect()).rejects.toMatchObject({ message: 'El HC-05 no respondió.' })
+    await expect(t.connect()).rejects.toMatchObject({ message: 'El módulo Bluetooth no respondió.' })
     expect(port.openCalls).toBe(1)
   })
 
@@ -446,8 +446,21 @@ describe('WebSerialTransport: reintentos de apertura', () => {
     const port = new FakePort({})
     port.openErrors = [networkError(), networkError(), networkError()]
     const t = new WebSerialTransport('serial', noEvents, { serial: fakeSerial([], port), os: 'mac', retryDelaysMs: [1, 1] })
-    await expect(t.connect()).rejects.toMatchObject({ message: 'No se pudo abrir el puerto después de 3 intentos.' })
+    // Es el enlace Bluetooth del sistema (sin USB): el diálogo ofrecerá Bluetooth LE
+    await expect(t.connect()).rejects.toMatchObject({ message: 'No se pudo abrir el puerto después de 3 intentos.', bluetoothPort: true })
     expect(port.openCalls).toBe(3)
+  })
+
+  it('cable USB en Mac que no abre: no se marca como puerto Bluetooth', async () => {
+    const port = new FakePort({ usbVendorId: 0x1a86, usbProductId: 0x7523 })
+    port.openErrors = [networkError()]
+    const t = new WebSerialTransport('serial', noEvents, { serial: fakeSerial([], port), os: 'mac', retryDelaysMs: [1, 1] })
+    const err = await t.connect().then(
+      () => null,
+      (e: unknown) => e as TransportError,
+    )
+    expect(err).toMatchObject({ code: 'open-failed' })
+    expect(err?.bluetoothPort).toBeUndefined()
   })
 
   it('beforeOpen recibe la huella del dispositivo elegido', async () => {

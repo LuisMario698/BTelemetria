@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAppStore } from '../../store/useAppStore'
-import { connect, disconnect, isConnected, RELEASED_NOTE } from '../link'
+import { diagLog } from '../diagnostics'
+import { connect, disconnect, isConnected, listRemembered, RELEASED_NOTE } from '../link'
 import { wrapFrame } from '../protocol/checksum'
-import { createTabLink, type TabLink } from '../tabLink'
+import { createTabLink, linksConflict, type TabLink } from '../tabLink'
+import { loadLastLink, saveLastLink } from '../transport/prefs'
 import { SPP_UUID } from '../transport/WebSerialTransport'
 
 /**
@@ -88,6 +90,16 @@ describe('link.connect', () => {
     expect(useAppStore.getState()).toMatchObject({ status: 'disconnected', transportKind: null })
   })
 
+  it('guarda en el diagnóstico el método, el puerto elegido (getInfo) y el resultado', async () => {
+    diagLog.clear()
+    const port = new FakePort(USB)
+    expect(await connect('serial', { port: port as unknown as SerialPort, silent: true })).toBeNull()
+    const text = diagLog.events.map((e) => e.text)
+    expect(text[0]).toBe('Intento: Puerto serie, ya autorizado')
+    expect(text).toContain('Puerto ya autorizado: Arduino Nano · USB (CH340) · getInfo {"usbVendorId":6790,"usbProductId":29987} · 9600 baud')
+    expect(text).toContain('Conectado: Arduino Nano · USB (CH340) a 9600 baud')
+  })
+
   it('no le quita el enlace a otra pestaña que tiene otro dispositivo', async () => {
     const other = otherTab('spp')
     const port = new FakePort(USB)
@@ -167,5 +179,66 @@ describe('link.connect', () => {
     port.feed(wrapFrame('T,1000,100,100,100,900,900,100,100,100,3500,0,0,0,0,0,700,7800,0'))
     await sleep(20)
     expect(useAppStore.getState().toasts.some((t) => t.text.startsWith('El carrito'))).toBe(false)
+  })
+})
+
+/** localStorage en memoria (el entorno de pruebas es Node) */
+function memoryStorage() {
+  const m = new Map<string, string>()
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, String(v)),
+    removeItem: (k: string) => void m.delete(k),
+    clear: () => m.clear(),
+  }
+}
+
+describe('módulo doble (BT04-A): clásico y LE son el mismo enlace', () => {
+  it('linksConflict: cualquier Bluetooth choca con cualquier Bluetooth; el cable USB no', () => {
+    expect(linksConflict('ble:abc', 'spp')).toBe(true)
+    expect(linksConflict('spp', 'ble:abc')).toBe(true)
+    expect(linksConflict('ble:abc', 'ble:xyz')).toBe(true)
+    expect(linksConflict('ble:abc', 'usb:1a86:7523')).toBe(false)
+    expect(linksConflict('usb:1a86:7523', 'spp')).toBe(false)
+    expect(linksConflict('usb:1a86:7523', 'usb:1a86:7523')).toBe(true)
+    // Pestaña de una versión anterior (sin huella): suelta cualquier hardware
+    expect(linksConflict(undefined, 'usb:1a86:7523')).toBe(true)
+  })
+
+  it('la pestaña conectada por RFCOMM suelta el módulo cuando otra va a abrirlo por Bluetooth LE', async () => {
+    const port = new FakePort(BT)
+    expect(await connect('bluetooth', { port: port as unknown as SerialPort, silent: true })).toBeNull()
+    const asker = createTabLink({ isHolding: () => false, release: async () => true })
+    tabs.push(asker)
+    expect(await asker.requestRelease({ key: 'ble:BT04', holdingWindowMs: 50, graceMs: 1 })).toEqual({ holders: 1, released: 1 })
+    expect(isConnected()).toBe(false)
+  })
+})
+
+describe('último método que conectó', () => {
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', memoryStorage())
+  })
+
+  it('se guarda al conectar (nunca el simulador)', async () => {
+    expect(loadLastLink()).toBeNull()
+    expect(await connect('serial', { port: new FakePort(USB) as unknown as SerialPort, silent: true })).toBeNull()
+    expect(loadLastLink()).toEqual({ kind: 'serial' })
+    await disconnect()
+    expect(await connect('simulator', { silent: true })).toBeNull()
+    expect(loadLastLink()).toEqual({ kind: 'serial' })
+  })
+
+  it('si lo último que funcionó fue Bluetooth LE, el puerto RFCOMM ya no es "el último usado"', async () => {
+    const port = new FakePort(BT)
+    vi.stubGlobal('navigator', { serial: Object.assign(new EventTarget(), { getPorts: async () => [port] }) })
+    // El RFCOMM sí conectó una vez (queda como último puerto)
+    expect(await connect('bluetooth', { port: port as unknown as SerialPort, silent: true })).toBeNull()
+    await disconnect()
+    await sleep(5)
+    expect((await listRemembered()).map((d) => [d.kind, !!d.last])).toEqual([['bluetooth', true]])
+    // Después funcionó Bluetooth LE
+    saveLastLink({ kind: 'ble', name: 'BT04-A', id: 'x' })
+    expect((await listRemembered()).map((d) => [d.kind, !!d.last])).toEqual([['bluetooth', false]])
   })
 })

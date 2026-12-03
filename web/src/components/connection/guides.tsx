@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { DUAL_MODE_ASK } from '../../lib/env'
 import type { GuideOs } from './helpContent'
 
 /** Textos de ayuda de la conexión: pasos por sistema operativo y qué revisar si no aparece. */
@@ -44,47 +45,77 @@ function Notes({ title = 'Si algo falla', items }: { title?: string; items: Reac
   )
 }
 
+/** Recuadro al inicio de la guía de Mac: los módulos dobles (BT04-A) van mejor por BLE */
+function DualModeMac() {
+  return (
+    <div className="mb-4 rounded-md border border-border bg-surface-2 px-3 py-2.5">
+      <div className="mb-2 text-[12px] font-semibold text-fg">{DUAL_MODE_ASK} Es doble (clásico y LE): en Mac usa Bluetooth LE.</div>
+      <Steps
+        items={[
+          <>
+            Aquí: <B>Bluetooth LE → Buscar</B> y elige tu <B>BT04…</B> en la lista. No se empareja.
+          </>,
+          <>
+            Si no aparece: en <B>Ajustes del Sistema → Bluetooth</B>, junto al módulo, <B>(i) → Olvidar este dispositivo</B>. Revisa
+            también que el navegador esté activado en <B>Privacidad y seguridad → Bluetooth</B> (luego ciérralo con <Code>⌘Q</Code>).
+          </>,
+          <>Si nunca aparece en Bluetooth LE, tu módulo es solo clásico: sigue los pasos de abajo.</>,
+        ]}
+      />
+    </div>
+  )
+}
+
 export function OsGuide({ os }: { os: GuideOs }) {
   switch (os) {
     case 'mac':
       return (
         <div>
           <p className="mb-3 text-fg-3">Chrome o Edge en macOS.</p>
+          <DualModeMac />
+          <p className="mb-2 text-[12px] font-semibold text-fg">Solo Bluetooth clásico (HC-05, HC-06 y BT04-A viejos)</p>
           <Steps
             items={[
               <>
-                Prende el carrito. El LED del HC-05 debe parpadear rápido. Si parpadea lento (una vez cada 2 s), está en modo AT:
-                apágalo y préndelo sin tocar el botón del módulo.
+                Prende el carrito. El LED del módulo debe parpadear rápido. Si en un HC-05 parpadea lento (una vez cada 2 s), está en
+                modo AT: apágalo y préndelo sin tocar el botón del módulo.
               </>,
               <>
-                Abre <B>Ajustes del Sistema → Bluetooth</B>. Espera hasta 30 s a que aparezca <B>HC-05</B> en Dispositivos cercanos y
-                haz clic en <B>Conectar</B>. PIN <Code>1234</Code> (si falla, <Code>0000</Code>). Es normal que después diga «No
-                conectado».
+                Abre <B>Ajustes del Sistema → Bluetooth</B>. Espera hasta 30 s a que aparezca tu módulo (<B>HC-05</B>, <B>HC-06</B>…)
+                en Dispositivos cercanos y haz clic en <B>Conectar</B>. PIN <Code>1234</Code> (si falla, <Code>0000</Code>). Es normal
+                que después diga «No conectado».
               </>,
               <>
                 En <B>Ajustes del Sistema → Privacidad y seguridad → Bluetooth</B>, activa <B>Google Chrome</B> (o{' '}
                 <B>Microsoft Edge</B>). Cierra el navegador con <Code>⌘Q</Code> y vuelve a abrirlo.
               </>,
               <>
-                Aquí: <B>Bluetooth clásico → Buscar</B>, elige <B>HC-05</B> y presiona <B>Conectar</B>.
+                Aquí: <B>Bluetooth clásico → Buscar</B>, elige tu módulo y presiona <B>Conectar</B>.
               </>,
             ]}
           />
           <Notes
             items={[
               <>
-                No aparece en la lista: usa <B>Puerto serie</B> y elige <Code>cu.HC-05</Code> (o <Code>cu.HC-05-DevB</Code>,{' '}
-                <Code>cu.HC-05-SPPDev</Code> o el nombre de tu módulo). No elijas <Code>Bluetooth-Incoming-Port</Code> ni{' '}
+                Aparece en la lista pero dice que no respondió: prueba <B>Puerto serie</B>, que abre el puerto por otro camino.
+              </>,
+              <>
+                No aparece en la lista: usa <B>Puerto serie</B> y elige el puerto con el nombre de tu módulo (<Code>cu.HC-05</Code>,{' '}
+                <Code>cu.BT04-A</Code>, <Code>cu.HC-05-DevB</Code>…). No elijas <Code>Bluetooth-Incoming-Port</Code> ni{' '}
                 <Code>debug-console</Code>. Si no está, en <B>Ajustes del Sistema → Bluetooth</B> haz clic en <B>Conectar</B> junto
-                al HC-05 y vuelve a buscar.
+                al módulo y vuelve a buscar.
               </>,
               <>
-                Funcionaba y dejó de hacerlo: espera unos segundos y vuelve a intentar. Si sigue, en{' '}
-                <B>Ajustes del Sistema → Bluetooth</B>, junto a HC-05 haz clic en <B>(i) → Olvidar este dispositivo</B> (a veces hay que
-                hacerlo dos veces) y vuelve a emparejarlo.
+                Funcionaba y dejó de hacerlo: espera unos segundos y vuelve a intentar. Si sigue, apaga y prende el Bluetooth de la
+                Mac. Si aún falla, en <B>Ajustes del Sistema → Bluetooth</B>, junto al módulo haz clic en{' '}
+                <B>(i) → Olvidar este dispositivo</B> (a veces hay que hacerlo dos veces) y vuelve a emparejarlo.
               </>,
               <>
-                HC-05 nunca aparece en Ajustes aunque el LED parpadea: tu módulo seguramente es Bluetooth LE. Usa{' '}
+                Para saber si la falla es de la Mac: en Terminal, <Code>ls /dev/cu.*</Code> debe mostrar el puerto de tu módulo. Si
+                no está, el emparejamiento no quedó bien: olvídalo y vuelve a emparejarlo.
+              </>,
+              <>
+                El módulo nunca aparece en Ajustes aunque el LED parpadea: seguramente es solo Bluetooth LE. Usa{' '}
                 <B>Bluetooth LE</B>, sin emparejar. Puedes confirmarlo con la app gratuita LightBlue.
               </>,
             ]}
@@ -97,16 +128,17 @@ export function OsGuide({ os }: { os: GuideOs }) {
           <p className="mb-3 text-fg-3">Chrome o Edge en Windows 10 u 11.</p>
           <Steps
             items={[
-              <>Prende el carrito. El LED del HC-05 debe parpadear rápido.</>,
+              <>Prende el carrito. El LED del módulo debe parpadear rápido.</>,
               <>
                 Abre <B>Configuración → Bluetooth y dispositivos → Dispositivos</B>. En Windows 11, en{' '}
-                <B>Detección de dispositivos Bluetooth</B> elige <B>Avanzado</B>; si no, el HC-05 no aparece.
+                <B>Detección de dispositivos Bluetooth</B> elige <B>Avanzado</B>; si no, el módulo no aparece.
               </>,
               <>
-                <B>Agregar dispositivo → Bluetooth → HC-05</B>, PIN <Code>1234</Code> (o <Code>0000</Code>).
+                <B>Agregar dispositivo → Bluetooth</B> y elige tu módulo (<B>HC-05</B>, <B>BT04-A</B>…), PIN <Code>1234</Code> (o{' '}
+                <Code>0000</Code>).
               </>,
               <>
-                Aquí: <B>Bluetooth clásico → Buscar</B> y elige <B>HC-05</B>.
+                Aquí: <B>Bluetooth clásico → Buscar</B> y elige tu módulo.
               </>,
             ]}
           />
@@ -115,14 +147,15 @@ export function OsGuide({ os }: { os: GuideOs }) {
               <>
                 No aparece en la lista: usa <B>Puerto serie</B> y elige «Serie estándar sobre vínculo Bluetooth (COMx)», el{' '}
                 <B>saliente</B>. Para saber cuál es, abre <B>Más opciones de Bluetooth → Puertos COM</B>: es el que dice «Saliente»
-                junto a HC-05. El entrante no recibe datos.
+                junto a tu módulo. El entrante no recibe datos.
               </>,
               <>
-                Dejó de conectar: espera unos segundos y vuelve a intentar. Si sigue, quita el HC-05 en <B>Dispositivos</B> y vuelve a
+                Dejó de conectar: espera unos segundos y vuelve a intentar. Si sigue, quita el módulo en <B>Dispositivos</B> y vuelve a
                 emparejarlo.
               </>,
               <>
-                Si el HC-05 nunca aparece aunque el LED parpadea, tu módulo seguramente es Bluetooth LE: usa <B>Bluetooth LE</B>.
+                Si el módulo nunca aparece aunque el LED parpadea, seguramente es solo Bluetooth LE: usa <B>Bluetooth LE</B>. Los
+                módulos dobles (BT04-A, JDY-33) también funcionan por ahí.
               </>,
             ]}
           />
@@ -134,12 +167,13 @@ export function OsGuide({ os }: { os: GuideOs }) {
           <p className="mb-3 text-fg-3">Chrome 138 o más nuevo en Android.</p>
           <Steps
             items={[
-              <>Prende el carrito. El LED del HC-05 debe parpadear rápido.</>,
+              <>Prende el carrito. El LED del módulo debe parpadear rápido.</>,
               <>
-                <B>Ajustes → Bluetooth → Vincular nuevo dispositivo → HC-05</B>, PIN <Code>1234</Code>.
+                <B>Ajustes → Bluetooth → Vincular nuevo dispositivo</B> y elige tu módulo (<B>HC-05</B>, <B>BT04-A</B>…), PIN{' '}
+                <Code>1234</Code>.
               </>,
               <>
-                Aquí: <B>Bluetooth clásico → Buscar</B> y elige <B>HC-05</B>.
+                Aquí: <B>Bluetooth clásico → Buscar</B> y elige tu módulo.
               </>,
             ]}
           />
@@ -161,11 +195,12 @@ export function OsGuide({ os }: { os: GuideOs }) {
           <Steps
             items={[
               <>
-                Empareja el HC-05 desde el panel de Bluetooth o con <Code>bluetoothctl</Code> (<Code>pair</Code> y <Code>trust</Code>),
+                Empareja el módulo (HC-05, BT04-A…) desde el panel de Bluetooth o con <Code>bluetoothctl</Code> (<Code>pair</Code> y{' '}
+                <Code>trust</Code>),
                 PIN <Code>1234</Code>.
               </>,
               <>
-                Aquí: <B>Bluetooth clásico → Buscar</B> y elige <B>HC-05</B>.
+                Aquí: <B>Bluetooth clásico → Buscar</B> y elige tu módulo.
               </>,
             ]}
           />
@@ -204,7 +239,12 @@ export function ModuleIdentify() {
         title="Otras pistas"
         items={[
           <>El HC-05 tiene un botón pequeño junto al pin EN; el HC-06 no tiene botón ni pines EN y STATE.</>,
-          <>Si aparece en los ajustes de Bluetooth de la Mac o de Windows, es Bluetooth clásico.</>,
+          <>Si aparece en los ajustes de Bluetooth de la Mac o de Windows, tiene Bluetooth clásico (puede ser doble, como el BT04-A).</>,
+          <>
+            Si en la lista sale <B>BT04-A</B> (o algo que empieza con BT04) o <B>JDY-33</B>: es doble (clásico y LE); en Mac usa{' '}
+            <B>Bluetooth LE</B>. Hay BT04-A viejos solo clásicos: si nunca aparece en Bluetooth LE, es uno de esos.
+          </>,
+          <>HC-05 y HC-06 son solo clásicos.</>,
           <>
             Si solo aparece en LightBlue o nRF Connect con el servicio <Code>FFE0</Code>, es BLE. Su nombre suele ser HMSoft, BT05,
             MLT-BT05, CC41-A, AT-09 o JDY-08.

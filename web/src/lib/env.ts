@@ -13,6 +13,13 @@ export type ConnectMethod = 'bluetooth' | 'ble' | 'serial' | 'simulator'
 /** Dirección pública de la página (para abrirla fuera de un iframe) */
 export const APP_URL = 'https://btelemetria.luismario698g.workers.dev'
 
+/**
+ * Frase fija para los módulos dobles (Bluetooth clásico y LE) como el DX-BT04-A:
+ * en la lista salen como "BT04-A", "BT04-E", "DX-BT04-A"… En Mac el RFCOMM de
+ * Chrome falla seguido con ellos y por Bluetooth LE no hace falta emparejar.
+ */
+export const DUAL_MODE_ASK = '¿En la lista sale BT04-A o algo que empieza con BT04?'
+
 /** Bluetooth RFCOMM en Web Serial: Chrome/Edge 117 en escritorio, 138 en Android */
 const SERIAL_BT_DESKTOP = 117
 const SERIAL_BT_ANDROID = 138
@@ -56,7 +63,7 @@ export interface Env {
   serialAllowedByPolicy: boolean
   bluetoothAllowedByPolicy: boolean
   hasSerial: boolean
-  /** Web Serial acepta bluetoothServiceClassId (HC-05 directo por RFCOMM) */
+  /** Web Serial acepta bluetoothServiceClassId (módulo clásico directo por RFCOMM) */
   hasSerialBluetooth: boolean
   hasWebBluetooth: boolean
   hasBluetoothGetDevices: boolean
@@ -292,7 +299,7 @@ export function methodAvailability(env: Env, method: ConnectMethod): Availabilit
   }
   if (method === 'bluetooth' && !env.hasSerialBluetooth) {
     if (env.browser === 'firefox') {
-      return { ok: false, reason: 'Firefox no abre el HC-05 directo. Usa "Puerto serie" con el puerto Bluetooth del sistema, o Chrome o Edge.' }
+      return { ok: false, reason: 'Firefox no abre el módulo Bluetooth directo. Usa "Puerto serie" con el puerto Bluetooth del sistema, o Chrome o Edge.' }
     }
     if (env.os === 'android') return { ok: false, reason: 'Requiere Chrome 138 o más nuevo en Android.' }
     return { ok: false, reason: `Requiere Chrome o Edge ${SERIAL_BT_DESKTOP} o más nuevo. Actualiza el navegador.` }
@@ -364,12 +371,12 @@ export function envIssues(env: Env, selfUrl: string = APP_URL): EnvIssue[] {
   if (env.os === 'mac' && env.chromium) {
     out.push({
       level: 'info',
-      text: 'En Mac, el HC-05 solo aparece si ya está emparejado en Ajustes del Sistema → Bluetooth y si el navegador tiene permiso en Privacidad y seguridad → Bluetooth.',
+      text: 'En Mac, un módulo Bluetooth clásico (HC-05, HC-06) solo aparece si ya está emparejado en Ajustes del Sistema → Bluetooth y si el navegador tiene permiso en Privacidad y seguridad → Bluetooth.',
     })
   } else if (env.os === 'windows' && env.chromium) {
     out.push({
       level: 'info',
-      text: 'En Windows, empareja el HC-05 primero en Configuración → Bluetooth y dispositivos. En Windows 11 pon la detección de dispositivos en "Avanzado".',
+      text: 'En Windows, empareja el módulo Bluetooth (HC-05, BT04-A…) primero en Configuración → Bluetooth y dispositivos. En Windows 11 pon la detección de dispositivos en "Avanzado".',
     })
   } else if (env.os === 'linux' && env.chromium) {
     out.push({ level: 'info', text: 'En Linux, para el cable USB tu usuario debe estar en el grupo dialout.' })

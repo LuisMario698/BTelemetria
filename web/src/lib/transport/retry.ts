@@ -22,7 +22,7 @@ export const RETRY_JITTER_MS = 300
  * llegaría después de esto (contado desde el primero). Con el carrito apagado o
  * lejos cada intento tarda unos 5 s en fallar (macOS espera el page timeout de
  * Bluetooth): así el error llega en ~12 s y no en ~20 s. Los fallos rápidos
- * (el HC-05 aún soltaba el enlace anterior) sí tienen sus 3 intentos.
+ * (el módulo aún soltaba el enlace anterior) sí tienen sus 3 intentos.
  */
 export const OPEN_RETRY_BUDGET_MS = 8000
 

@@ -32,8 +32,8 @@ const POWER = 'El carrito está apagado o la LiPo está baja: revisa el switch y
 const HC05_WIRING =
   'El módulo está mal conectado: TXD del módulo va a RX (D0) del Nano y RXD a TX (D1); revisa que esté bien asentado en el conector GND…Rx de la placa.'
 const NANO_RUNNING = 'El Nano no está corriendo el programa o se reinicia: revisa que su LED de encendido esté prendido y que no parpadee el LED L sin parar.'
-/** Nombres con que macOS crea el puerto del HC-05 */
-export const MAC_BT_PORTS = 'cu.HC-05 (o cu.HC-05-DevB, cu.HC-05-SPPDev, o el nombre de tu módulo)'
+/** Nombres con que macOS crea el puerto del módulo Bluetooth clásico */
+export const MAC_BT_PORTS = 'cu.HC-05 o cu.BT04-A (o cu.HC-05-DevB, cu.HC-05-SPPDev, o el nombre de tu módulo)'
 
 /**
  * Para Bluetooth clásico (RFCOMM) y BLE, este aviso solo sale después de que
@@ -41,7 +41,7 @@ export const MAC_BT_PORTS = 'cu.HC-05 (o cu.HC-05-DevB, cu.HC-05-SPPDev, o el no
  * el socket y BLE después de gatt.connect + startNotifications. El módulo
  * (alimentado por el carrito) está prendido y enlazado, así que "apagado" y
  * "LED parpadeando rápido" no aplican; esas causas quedan para 'serial', donde
- * cu.HC-05 o un COM pueden abrir sin enlace.
+ * cu.HC-05 (o cu.BT04-A) o un COM pueden abrir sin enlace.
  */
 export function diagnoseNoData(stats: RxStats, kind: TransportKind, os: OsName, baud: number = DEFAULT_BAUD): NoDataDiagnosis | null {
   if (stats.valid > 0 || kind === 'simulator') return null
@@ -55,11 +55,11 @@ export function diagnoseNoData(stats: RxStats, kind: TransportKind, os: OsName, 
           : `La velocidad no coincide: elegiste ${baud} baud y el firmware usa ${DEFAULT_BAUD} (SERIAL_BAUD en config.h).`,
       )
       causes.push(
-        'Si es el puerto Bluetooth del sistema (cu.HC-05 o el COM del HC-05), la velocidad que elijas aquí no importa: la del propio HC-05 (AT+UART) no coincide con SERIAL_BAUD.',
+        'Si es el puerto Bluetooth del sistema (cu.HC-05, cu.BT04-A o el COM del módulo), la velocidad que elijas aquí no importa: la del propio módulo (AT+UART en el HC-05, AT+BAUD en HC-06 o BT04-A) no coincide con SERIAL_BAUD.',
       )
     } else if (kind === 'bluetooth') {
       causes.push(
-        `La velocidad del HC-05 no coincide con SERIAL_BAUD de config.h (${DEFAULT_BAUD} de fábrica). Si configuraste el HC-05 con AT+UART=115200, pon SERIAL_BAUD en 115200 y vuelve a subir el código.`,
+        `La velocidad del módulo no coincide con SERIAL_BAUD de config.h (${DEFAULT_BAUD} de fábrica). Si la cambiaste (AT+UART en el HC-05, AT+BAUD en HC-06 o BT04-A), pon la misma en SERIAL_BAUD y vuelve a subir el código.`,
       )
     } else {
       causes.push(`La velocidad del módulo BLE (AT+BAUD) no coincide con SERIAL_BAUD de config.h (${DEFAULT_BAUD}).`)
@@ -71,11 +71,12 @@ export function diagnoseNoData(stats: RxStats, kind: TransportKind, os: OsName, 
   const causes: string[] = []
   if (kind === 'bluetooth') {
     causes.push(FIRMWARE, HC05_WIRING, NANO_RUNNING)
-    return { kind: 'silent', title: 'Conectado al HC-05, pero no llegan datos', causes }
+    return { kind: 'silent', title: 'Conectado al módulo Bluetooth, pero no llegan datos', causes }
   }
   if (kind === 'ble') {
     causes.push(FIRMWARE, HC05_WIRING, NANO_RUNNING)
-    causes.push(`La velocidad del módulo BLE no coincide con SERIAL_BAUD (${DEFAULT_BAUD}); el HM-10 y el AT-09 vienen a 9600.`)
+    causes.push(`La velocidad del módulo BLE no coincide con SERIAL_BAUD (${DEFAULT_BAUD}); el HM-10, el AT-09 y el BT04-A vienen a 9600.`)
+    causes.push('El módulo manda los datos por otra característica: copia el diagnóstico (Consola → Copiar diagnóstico) y compártelo para agregarlo.')
     return { kind: 'silent', title: 'Conectado al módulo BLE, pero no llegan datos', causes }
   }
   // serial
@@ -87,7 +88,7 @@ export function diagnoseNoData(stats: RxStats, kind: TransportKind, os: OsName, 
   causes.push(FIRMWARE)
   causes.push(POWER)
   causes.push(
-    'Si es el puerto Bluetooth del sistema: el puerto puede abrir sin enlace. El LED del HC-05 parpadea rápido mientras no hay enlace y hace un doble parpadeo cada 2 s cuando sí lo hay.',
+    'Si es el puerto Bluetooth del sistema: el puerto puede abrir sin enlace. El LED del módulo parpadea rápido mientras no hay enlace y cambia cuando sí lo hay (fijo, o doble parpadeo cada 2 s en el HC-05).',
   )
   return { kind: 'silent', title: 'El puerto abrió, pero no llegan datos', causes }
 }

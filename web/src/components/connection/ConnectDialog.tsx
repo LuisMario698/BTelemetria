@@ -1,13 +1,15 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { APP_URL, detectEnv, envIssues, methodAvailability, type ConnectMethod, type Env, type EnvIssue } from '../../lib/env'
+import { APP_URL, detectEnv, DUAL_MODE_ASK, envIssues, methodAvailability, type ConnectMethod, type Env, type EnvIssue } from '../../lib/env'
 import { connect, forgetRemembered, listRemembered, type ConnectOptions, type RememberedDevice } from '../../lib/link'
-import { loadBaud, saveBaud } from '../../lib/transport/prefs'
+import { loadBaud, loadLastLink, saveBaud } from '../../lib/transport/prefs'
 import type { TransportError } from '../../lib/transport/Transport'
 import { BAUD_OPTIONS, DEFAULT_BAUD } from '../../lib/transport/WebSerialTransport'
 import { Button } from '../layout/Button'
 import { IconCpu } from '../layout/Icons'
+import { CopyDiagnosticButton } from './CopyDiagnosticButton'
+import { canCopyDiagnostic, errorActions, primaryKey as pickPrimary, TRY_LABEL, type ErrorAction, type FailedAttempt, type HwMethod } from './errorActions'
 import { ModuleIdentify, OsGuide } from './guides'
 import { guideTabs, notFoundContent, type GuideOs } from './helpContent'
 import { IconAlert, IconBack, IconBluetooth, IconCable, IconChevron, IconClose, IconInfo, IconSignal } from './icons'
@@ -18,7 +20,6 @@ import { IconAlert, IconBack, IconBluetooth, IconCable, IconChevron, IconClose, 
  * Si el selector se cierra sin elegir nada, pasa a la vista "No aparece mi carrito".
  */
 
-type HwMethod = Exclude<ConnectMethod, 'simulator'>
 type View = { name: 'main' } | { name: 'help'; method: HwMethod }
 type Tone = 'ok' | 'warn' | 'bad' | 'neutral'
 
@@ -26,7 +27,11 @@ interface MethodDef {
   id: ConnectMethod
   title: string
   tag: string
+  /** Etiqueta en Mac, si es otra */
+  macTag?: string
   desc: string
+  /** Nota extra solo en Mac (se oculta mientras hay un aviso de error: el aviso ya lo dice) */
+  macNote?: string
   icon: (p: { className?: string }) => ReactNode
 }
 
@@ -34,22 +39,26 @@ const METHODS: MethodDef[] = [
   {
     id: 'bluetooth',
     title: 'Bluetooth clásico',
-    tag: 'HC-05 / HC-06',
+    tag: 'HC-05, HC-06, BT04-A',
+    // En Mac el BT04-A va por Bluetooth LE: aquí no se nombra para no dudar entre los dos
+    macTag: 'HC-05, HC-06',
     desc: 'Directo por RFCOMM (Web Serial). El módulo debe estar emparejado en el sistema.',
     icon: IconBluetooth,
   },
   {
     id: 'ble',
     title: 'Bluetooth LE',
-    tag: 'HM-10, AT-09, BT05, JDY',
+    tag: 'BT04-A, HM-10, AT-09, BT05, JDY',
+    macTag: 'BT04-A (recomendado en Mac), HM-10, BT05, JDY',
     desc: 'Por Web Bluetooth. No se empareja: el módulo aparece directo en la lista.',
+    macNote: `${DUAL_MODE_ASK} Usa esta opción.`,
     icon: IconSignal,
   },
   {
     id: 'serial',
     title: 'Puerto serie',
     tag: 'USB o puerto Bluetooth del sistema',
-    desc: 'Cable USB del Nano; en Mac cu.HC-05 (o cu.HC-05-DevB, -SPPDev o el nombre de tu módulo); en Windows el COM saliente.',
+    desc: 'Cable USB del Nano; en Mac el puerto con el nombre de tu módulo (cu.HC-05, cu.BT04-A…); en Windows el COM saliente.',
     icon: IconCable,
   },
   {
@@ -83,11 +92,15 @@ function DialogPanel({ onClose: closeDialog }: { onClose: () => void }) {
   const [busy, setBusy] = useState<string | null>(null)
   /** "No respondió. Intento 2 de 3…" mientras se abre; null = texto por defecto */
   const [progress, setProgress] = useState<string | null>(null)
-  const [error, setError] = useState<TransportError | null>(null)
+  /** Último intento fallido y con qué método (para ofrecer alternativas) */
+  const [failed, setFailed] = useState<FailedAttempt | null>(null)
+  const error = failed?.error ?? null
   /** Conexión en curso: cerrar el diálogo la cancela (sin dejar el puerto abierto) */
   const attempt = useRef<AbortController | null>(null)
   const [baud, setBaud] = useState(loadBaud)
   const [remembered, setRemembered] = useState<RememberedDevice[]>([])
+  /** Último método que conectó (se lee al abrir el diálogo) */
+  const [lastLink] = useState(loadLastLink)
   const [adapter, setAdapter] = useState<'unknown' | 'on' | 'off'>('unknown')
 
   useEffect(() => {
@@ -174,7 +187,7 @@ function DialogPanel({ onClose: closeDialog }: { onClose: () => void }) {
     attempt.current = ac
     setBusy(key)
     setProgress(null)
-    setError(null)
+    setFailed(null)
     // El botón presionado conserva el foco (queda ocupado, no deshabilitado)
     const onProgress = (text: string | null) => {
       if (!ac.signal.aborted) setProgress(text)
@@ -195,8 +208,15 @@ function DialogPanel({ onClose: closeDialog }: { onClose: () => void }) {
         setView({ name: 'help', method: kind })
         return
       }
-      setError(err)
+      setFailed({ error: err, kind })
     })
+  }
+
+  /** Botón del aviso de error: lanza ese método (abre su lista en este mismo clic) */
+  function runSuggested(method: HwMethod) {
+    runMethod(method, method)
+    // El aviso desaparece con su botón: el foco vuelve al diálogo
+    panelRef.current?.focus()
   }
 
   function runMethod(key: string, kind: ConnectMethod) {
@@ -216,10 +236,12 @@ function DialogPanel({ onClose: closeDialog }: { onClose: () => void }) {
   }
 
   const available = (m: ConnectMethod) => methodAvailability(env, m)
-  const firstBt = remembered.find((d) => d.last) ?? remembered.find((d) => d.kind === 'bluetooth')
-  const primaryKey = firstBt
-    ? `mem-${firstBt.id}`
-    : (['bluetooth', 'serial', 'simulator'] as const).find((m) => available(m).ok) ?? 'simulator'
+  const suggested = failed ? errorActions(failed, env) : []
+  // Un solo botón primario: la acción del aviso de error, el último que conectó o el método que funcionó
+  const primaryKey = pickPrimary({ env, suggested, failed: !!failed, remembered, lastLink })
+  /** "Buscar BT04-A": el método BLE que funcionó la última vez, con el nombre del módulo */
+  const bleSearchLabel = lastLink?.kind === 'ble' && lastLink.name && primaryKey === 'ble' ? `Buscar ${lastLink.name}` : null
+  const rememberedLabels = remembered.map((d) => d.label)
 
   return (
     <motion.div
@@ -269,7 +291,17 @@ function DialogPanel({ onClose: closeDialog }: { onClose: () => void }) {
           {view.name === 'main' ? (
             <div className="grid gap-5 p-4 md:grid-cols-[minmax(0,1fr)_288px]">
               <div className="min-w-0 space-y-5">
-                {error && <ErrorNotice error={error} selfUrl={selfUrl} onDismiss={() => setError(null)} />}
+                {error && (
+                  <ErrorNotice
+                    error={error}
+                    selfUrl={selfUrl}
+                    onDismiss={() => setFailed(null)}
+                    actions={suggested}
+                    onAction={runSuggested}
+                    disabled={!!busy}
+                    remembered={rememberedLabels}
+                  />
+                )}
 
                 {remembered.length > 0 && (
                   <Section title="Autorizados en este navegador" desc="Se abren sin mostrar la lista del navegador.">
@@ -303,7 +335,8 @@ function DialogPanel({ onClose: closeDialog }: { onClose: () => void }) {
                                 disabled={(!!busy && busy !== key) || !ok}
                                 onClick={() => run(key, d.kind, { port: d.port, device: d.device, baud })}
                               >
-                                {busy === key ? 'Conectando…' : 'Reconectar'}
+                                {/* "Reconectar" solo si ya conectó: un puerto que nunca abrió se "Abre" */}
+                                {busy === key ? 'Conectando…' : d.last ? 'Reconectar' : 'Abrir'}
                               </Button>
                             </div>
                           </li>
@@ -332,9 +365,12 @@ function DialogPanel({ onClose: closeDialog }: { onClose: () => void }) {
                           <div className="min-w-0 grow basis-[calc(100%-44px)] sm:basis-0">
                             <div className="flex flex-wrap items-baseline gap-x-2">
                               <span className={`font-semibold ${a.ok ? 'text-fg' : 'text-fg-2'}`}>{m.title}</span>
-                              <span className="text-[12px] text-fg-3">{m.tag}</span>
+                              <span className="text-[12px] text-fg-3">{env.os === 'mac' ? (m.macTag ?? m.tag) : m.tag}</span>
                             </div>
                             <p className="mt-0.5 text-[12px] leading-relaxed text-fg-2">{m.desc}</p>
+                            {a.ok && m.macNote && env.os === 'mac' && !error && (
+                              <p className="mt-1 text-[12px] leading-relaxed font-medium text-fg-2">{m.macNote}</p>
+                            )}
                             {!a.ok && <p className="mt-1 text-[12px] leading-relaxed text-warn">{a.reason}</p>}
                             {m.id === 'serial' && a.ok && <BaudSelect value={baud} onChange={changeBaud} disabled={!!busy} />}
                             {busy === m.id && m.id !== 'simulator' && <ConnectingLine text={progress} onCancel={cancel} />}
@@ -347,7 +383,13 @@ function DialogPanel({ onClose: closeDialog }: { onClose: () => void }) {
                             onClick={() => runMethod(m.id, m.id)}
                             className="ml-11 sm:ml-0"
                           >
-                            {busy === m.id ? 'Conectando…' : m.id === 'simulator' ? 'Iniciar' : 'Buscar'}
+                            {busy === m.id
+                              ? 'Conectando…'
+                              : m.id === 'simulator'
+                                ? 'Iniciar'
+                                : m.id === 'ble' && bleSearchLabel
+                                  ? bleSearchLabel
+                                  : 'Buscar'}
                           </Button>
                         </li>
                       )
@@ -376,9 +418,10 @@ function DialogPanel({ onClose: closeDialog }: { onClose: () => void }) {
               progress={progress}
               error={error}
               selfUrl={selfUrl}
-              onDismissError={() => setError(null)}
+              remembered={rememberedLabels}
+              onDismissError={() => setFailed(null)}
               onBack={() => {
-                setError(null)
+                setFailed(null)
                 setView({ name: 'main' })
               }}
               onAction={(key, kind, opts) => run(key, kind, opts)}
@@ -457,7 +500,7 @@ function Diagnostics({ env, adapter }: { env: Env; adapter: 'unknown' | 'on' | '
       tone: env.hasSerial && !serialBlocked ? 'ok' : 'bad',
     },
     {
-      label: 'HC-05 directo (RFCOMM)',
+      label: 'Bluetooth clásico (RFCOMM)',
       value: env.hasSerialBluetooth && !serialBlocked ? 'Disponible' : 'No disponible',
       tone: env.hasSerialBluetooth && !serialBlocked ? 'ok' : env.hasSerial ? 'warn' : 'bad',
     },
@@ -578,7 +621,7 @@ function ConnectingLine({ text, onCancel }: { text: string | null; onCancel: () 
   )
 }
 
-/** Pasos numerados en casillas, como "Revisa" y "Pasos para conectar el HC-05" */
+/** Pasos numerados en casillas, como "Revisa" y "Pasos para conectar el módulo Bluetooth" */
 function NumberedSteps({ items, className = '' }: { items: readonly ReactNode[]; className?: string }) {
   return (
     <ol className={`space-y-1.5 ${className}`}>
@@ -594,7 +637,25 @@ function NumberedSteps({ items, className = '' }: { items: readonly ReactNode[];
   )
 }
 
-function ErrorNotice({ error, selfUrl, onDismiss }: { error: TransportError; selfUrl: string; onDismiss: () => void }) {
+function ErrorNotice({
+  error,
+  selfUrl,
+  onDismiss,
+  actions = [],
+  onAction,
+  disabled,
+  remembered,
+}: {
+  error: TransportError
+  selfUrl: string
+  onDismiss: () => void
+  /** Otros métodos que vale la pena probar (cada botón abre su lista en el mismo clic) */
+  actions?: readonly ErrorAction[]
+  onAction?: (method: HwMethod) => void
+  disabled?: boolean
+  remembered?: readonly string[]
+}) {
+  const copy = canCopyDiagnostic(error)
   return (
     <Notice level="bad" title={error.message} onDismiss={onDismiss}>
       {error.steps?.length ? (
@@ -606,6 +667,28 @@ function ErrorNotice({ error, selfUrl, onDismiss }: { error: TransportError; sel
         <div>
           <OpenLink href={selfUrl} />
         </div>
+      )}
+      {(actions.length > 0 || copy) && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          {actions.map((a) => (
+            <Button
+              key={a.method}
+              size="sm"
+              variant={a.primary ? 'primary' : 'secondary'}
+              disabled={disabled}
+              onClick={() => onAction?.(a.method)}
+            >
+              {a.label}
+            </Button>
+          ))}
+          {copy && <CopyDiagnosticButton remembered={remembered} />}
+        </div>
+      )}
+      {error.detail && (
+        <details className="mt-2 text-[12px]">
+          <summary className={`w-fit cursor-pointer rounded-[4px] text-fg-3 select-none hover:text-fg-2 ${focusRing}`}>Detalle técnico</summary>
+          <p className="mt-1 font-mono text-[11.5px] break-words text-fg-2">{error.detail}</p>
+        </details>
       )}
     </Notice>
   )
@@ -629,7 +712,7 @@ function GuideSection({ env }: { env: Env }) {
   return (
     <section className="rounded-md border border-border">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-1.5">
-        <h3 className="text-[13px] font-semibold">Pasos para conectar el HC-05</h3>
+        <h3 className="text-[13px] font-semibold">Pasos para conectar el módulo Bluetooth</h3>
         <div role="tablist" aria-label="Sistema operativo" className="flex gap-1" onKeyDown={onTabKey}>
           {tabs.map((t, i) => {
             const selected = t.id === tab
@@ -699,6 +782,7 @@ function HelpView({
   progress,
   error,
   selfUrl,
+  remembered,
   baud,
   onBack,
   onAction,
@@ -711,6 +795,7 @@ function HelpView({
   progress: string | null
   error: TransportError | null
   selfUrl: string
+  remembered: readonly string[]
   baud: number
   onBack: () => void
   onAction: (key: string, kind: HwMethod, opts?: ConnectOptions) => void
@@ -718,21 +803,23 @@ function HelpView({
   onDismissError: () => void
 }) {
   const content = notFoundContent(method, env.os)
+  const helpBle: HelpAction = { key: 'help-ble', label: TRY_LABEL.ble, kind: 'ble' }
+  const helpAny: HelpAction = { key: 'help-any', label: 'Ver todos los puertos', kind: 'serial', opts: { mode: 'any', baud } }
   const actions: HelpAction[] =
     method === 'bluetooth'
       ? [
-          { key: 'help-any', label: 'Ver todos los puertos', kind: 'serial', opts: { mode: 'any', baud } },
-          { key: 'help-ble', label: 'Probar Bluetooth LE', kind: 'ble' },
+          // En Mac la lista clásica vacía suele ser un BT04-A: Bluetooth LE es lo principal
+          ...(env.os === 'mac' ? [helpBle, helpAny] : [helpAny, helpBle]),
           { key: 'help-retry', label: 'Buscar de nuevo', kind: 'bluetooth', opts: { mode: 'bluetooth' } },
         ]
       : method === 'ble'
         ? [
             { key: 'help-retry', label: 'Buscar de nuevo', kind: 'ble' },
-            { key: 'help-bt', label: 'Probar Bluetooth clásico', kind: 'bluetooth', opts: { mode: 'bluetooth' } },
+            { key: 'help-bt', label: TRY_LABEL.bluetooth, kind: 'bluetooth', opts: { mode: 'bluetooth' } },
           ]
         : [
             { key: 'help-retry', label: 'Buscar de nuevo', kind: 'serial', opts: { mode: 'any', baud } },
-            { key: 'help-bt', label: 'Probar Bluetooth clásico', kind: 'bluetooth', opts: { mode: 'bluetooth' } },
+            { key: 'help-bt', label: TRY_LABEL.bluetooth, kind: 'bluetooth', opts: { mode: 'bluetooth' } },
           ]
   const usable = actions.filter((a) => methodAvailability(env, a.kind).ok)
 
@@ -747,7 +834,7 @@ function HelpView({
         Volver a los métodos
       </button>
 
-      {error && <ErrorNotice error={error} selfUrl={selfUrl} onDismiss={onDismissError} />}
+      {error && <ErrorNotice error={error} selfUrl={selfUrl} onDismiss={onDismissError} remembered={remembered} />}
 
       <section className="rounded-md border border-warn/35 bg-warn/10 px-4 py-3">
         <h3 className="text-[14px] font-semibold text-fg">{content.title}</h3>

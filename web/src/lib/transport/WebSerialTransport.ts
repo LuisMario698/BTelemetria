@@ -5,7 +5,7 @@ import { TransportError, type LinkKey, type OpenHooks, type Transport, type Tran
 
 export type { SerialPickMode }
 
-/** UUID del perfil Serial Port Profile (SPP) que usa el HC-05 */
+/** UUID del perfil Serial Port Profile (SPP) de los módulos clásicos (HC-05, HC-06, BT04-A) */
 export const SPP_UUID = '00001101-0000-1000-8000-00805f9b34fb'
 
 /** Igual que SERIAL_BAUD en firmware/BTelemetria/config.h */
@@ -20,9 +20,9 @@ export function isWebSerialSupported(): boolean {
 
 /**
  * Opciones del selector:
- *  - 'bluetooth': solo puertos RFCOMM con SPP (HC-05/HC-06). En macOS además hace que
+ *  - 'bluetooth': solo puertos RFCOMM con SPP (HC-05, HC-06, BT04-A). En macOS además hace que
  *    Chrome muestre el aviso de permiso de Bluetooth si falta.
- *  - 'any': todos los puertos (cable USB, cu.HC-05 de macOS, COM de Windows y RFCOMM).
+ *  - 'any': todos los puertos (cable USB, cu.HC-05 o cu.BT04-A de macOS, COM de Windows y RFCOMM).
  * `bluetoothFilters` es falso en navegadores sin bluetoothServiceClassId (Firefox):
  * un filtro vacío lanza TypeError.
  */
@@ -46,8 +46,11 @@ function hex(n: number) {
   return n.toString(16).padStart(4, '0')
 }
 
-/** Etiqueta de un puerto RFCOMM (perfil SPP): en este carrito es el HC-05 */
-export const SPP_LABEL = 'HC-05 · Bluetooth'
+/**
+ * Etiqueta de un puerto RFCOMM (perfil SPP). Web Serial no da el nombre del
+ * módulo (HC-05, BT04-A…), solo el UUID del servicio.
+ */
+export const SPP_LABEL = 'Módulo Bluetooth (SPP)'
 
 /** Nombre legible a partir de port.getInfo() */
 export function describePort(info: SerialPortInfo, os: OsName = 'other'): string {
@@ -55,7 +58,7 @@ export function describePort(info: SerialPortInfo, os: OsName = 'other'): string
   if (info.usbVendorId !== undefined) {
     return USB_VENDORS[info.usbVendorId] ?? `USB ${hex(info.usbVendorId)}:${hex(info.usbProductId ?? 0)}`
   }
-  // Sin USB ni RFCOMM: puerto del sistema (cu.HC-05 en Mac, COM virtual en Windows)
+  // Sin USB ni RFCOMM: puerto del sistema (cu.HC-05 o cu.BT04-A en Mac, COM virtual en Windows)
   if (os === 'windows') return 'Puerto COM'
   if (os === 'mac') return 'Puerto serie (cu.*)'
   return 'Puerto serie'
@@ -72,7 +75,7 @@ export function isBluetoothPort(port: SerialPort): boolean {
 /**
  * Huella del enlace (ver LinkKey). Un puerto del sistema sin USB (cu.HC-05 en
  * Mac, COM saliente en Windows) cuenta como Bluetooth clásico: suele ser el
- * mismo HC-05 que por RFCOMM.
+ * mismo módulo que por RFCOMM.
  */
 export function portLinkKey(info: SerialPortInfo): LinkKey {
   if (info.bluetoothServiceClassId === undefined && info.usbVendorId !== undefined) {
@@ -126,7 +129,7 @@ async function rememberLastPort(serial: Serial, port: SerialPort) {
 }
 
 /**
- * Puertos que el usuario ya autorizó. Chrome guarda el permiso del HC-05 por RFCOMM
+ * Puertos que el usuario ya autorizó. Chrome guarda el permiso del módulo por RFCOMM
  * entre visitas, así que se puede reconectar con un clic y sin selector.
  * Los nombres repetidos se numeran (dos módulos SPP se ven distintos) y el
  * último usado va primero.
@@ -196,13 +199,14 @@ export interface WebSerialOptions extends OpenHooks {
 
 /**
  * Conexión por Web Serial. Sirve para:
- *  - Bluetooth: Chrome/Edge 117+ abren el HC-05 directo por RFCOMM (SPP). Aquí el baud se ignora.
+ *  - Bluetooth: Chrome/Edge 117+ abren el módulo clásico directo por RFCOMM (SPP). Aquí el baud se ignora.
  *  - Serial: cable USB del Nano (9600, como config.h), cu.HC-05 en macOS o el COM saliente en Windows.
  */
 export class WebSerialTransport implements Transport {
   readonly kind: 'bluetooth' | 'serial'
   label = 'Puerto serie'
   linkKey: LinkKey | undefined = undefined
+  diagnostics: string[] = []
 
   private readonly events: TransportEvents
   private readonly options: WebSerialOptions
@@ -263,12 +267,15 @@ export class WebSerialTransport implements Transport {
 
     const info = portInfo(port)
     const key = portLinkKey(info)
+    const chosen = `Puerto${this.options.port ? ' ya autorizado' : ' elegido en la lista'}: ${describePort(info, os)} · getInfo ${JSON.stringify(info)}${this.kind === 'serial' ? ` · ${this.baudRate} baud` : ''}`
+    this.diagnostics = [chosen]
+    this.options.onDiagnostic?.(chosen)
     const { beforeOpen, signal } = this.options
     if (beforeOpen) await untilAborted(beforeOpen(key), signal)
     const rfcomm = this.kind === 'bluetooth' || info.bluetoothServiceClassId !== undefined
-    // cu.HC-05 de macOS (sin USB): el mismo enlace Bluetooth, con la misma demora para soltarlo
+    // cu.HC-05 o cu.BT04-A de macOS (sin USB): el mismo enlace Bluetooth, con la misma demora para soltarlo
     const macSystemPort = os === 'mac' && info.usbVendorId === undefined
-    await this.openPort(port, os, { retry: rfcomm || macSystemPort, kind: rfcomm ? 'bluetooth' : 'serial' })
+    await this.openPort(port, os, { retry: rfcomm || macSystemPort, kind: rfcomm ? 'bluetooth' : 'serial', bluetoothPort: macSystemPort })
 
     this.port = port
     this.linkKey = key
@@ -283,12 +290,12 @@ export class WebSerialTransport implements Transport {
 
   /**
    * port.open() con reintentos solo en Bluetooth clásico (RFCOMM o cu.HC-05 de
-   * macOS): el HC-05 o macOS tardan unos segundos en soltar un enlace anterior.
+   * macOS): el módulo o macOS tardan unos segundos en soltar un enlace anterior.
    * Por cable no se reintenta: si falla, es otro programa o el permiso, y
    * reintentar no ayuda. Tampoco si el siguiente intento empezaría después del
    * tope de tiempo (módulo apagado o lejos): así el error llega pronto.
    */
-  private async openPort(port: SerialPort, os: OsName, how: { retry: boolean; kind: 'bluetooth' | 'serial' }) {
+  private async openPort(port: SerialPort, os: OsName, how: { retry: boolean; kind: 'bluetooth' | 'serial'; bluetoothPort?: boolean }) {
     const { signal, onProgress } = this.options
     const custom = this.options.retryDelaysMs
     const delays = how.retry ? (custom ?? SERIAL_OPEN_RETRY_DELAYS_MS.map((ms) => jitter(ms))) : []
@@ -311,7 +318,7 @@ export class WebSerialTransport implements Transport {
           throw cancelledError()
         }
         const late = attempt < total && Date.now() - started + delays[attempt - 1] > budgetMs
-        if (attempt >= total || late || !isRetryableOpenError(err)) throw mapSerialOpenError(err, os, how.kind, attempt)
+        if (attempt >= total || late || !isRetryableOpenError(err)) throw mapSerialOpenError(err, os, how.kind, attempt, how.bluetoothPort)
         onProgress?.(retryText(attempt + 1, total), errorText(err))
         await wait(delays[attempt - 1], signal)
       }

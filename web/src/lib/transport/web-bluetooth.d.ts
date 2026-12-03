@@ -45,6 +45,8 @@ interface BluetoothRemoteGATTServer {
   connect(): Promise<BluetoothRemoteGATTServer>
   disconnect(): void
   getPrimaryService(service: BluetoothServiceUUID): Promise<BluetoothRemoteGATTService>
+  /** Solo devuelve los servicios declarados en filters u optionalServices */
+  getPrimaryServices?(service?: BluetoothServiceUUID): Promise<BluetoothRemoteGATTService[]>
 }
 
 interface BluetoothDevice extends EventTarget {

@@ -1,18 +1,20 @@
 import { create } from 'zustand'
 import { useAppStore } from '../store/useAppStore'
 import { consoleLog } from './consoleLog'
+import { diagLog } from './diagnostics'
 import { detectEnv } from './env'
 import { cmd } from './protocol/commands'
 import { RUNNING_STATES, type CarState, type Frame } from './protocol/frames'
 import { FrameParser } from './protocol/parser'
 import { stopRecording } from './sessions/recorder'
 import { stopReplay } from './sessions/replay'
-import { createTabLink, RELEASE_GRACE_MS } from './tabLink'
+import { createTabLink, linksConflict, RELEASE_GRACE_MS } from './tabLink'
 import { telemetry } from './telemetry/telemetryStore'
-import { BleTransport, listKnownBleDevices } from './transport/BleTransport'
+import { bleDeviceLabel, BleTransport, listKnownBleDevices } from './transport/BleTransport'
 import { errorText } from './transport/errors'
 import { cancelledError, wait } from './transport/retry'
 import { diagnoseNoData, GET_RETRY_MS, NO_DATA_TIMEOUT_MS, type NoDataDiagnosis, type RxStats } from './transport/health'
+import { loadLastLink, saveLastLink } from './transport/prefs'
 import { SimulatorTransport } from './transport/SimulatorTransport'
 import { TransportError, type LinkKey, type OpenHooks, type Transport, type TransportKind } from './transport/Transport'
 import { DEFAULT_BAUD, listKnownPorts, WebSerialTransport, type SerialPickMode } from './transport/WebSerialTransport'
@@ -94,7 +96,7 @@ export interface ConnectOptions {
   port?: SerialPort
   /** Dispositivo BLE ya autorizado (getDevices) */
   device?: BluetoothDevice
-  /** Selector de Web Serial: solo HC-05 ('bluetooth') o todos los puertos ('any') */
+  /** Selector de Web Serial: solo módulos Bluetooth clásico ('bluetooth') o todos los puertos ('any') */
   mode?: SerialPickMode
   /** Solo para cable USB o puertos del sistema; en RFCOMM se ignora */
   baud?: number
@@ -117,13 +119,13 @@ export interface ConnectOptions {
 export const RELEASED_NOTE = 'Otra pestaña pidió el carrito; aquí se desconectó.'
 
 /**
- * El HC-05 acepta un solo enlace: otra pestaña que va a abrir el mismo
+ * El módulo Bluetooth acepta un solo enlace: otra pestaña que va a abrir el mismo
  * dispositivo (misma huella) le pide a esta que lo suelte.
  */
 const tabLink = createTabLink({
   isHolding: (key) => {
     const t = transport
-    return !!t && t.kind !== 'simulator' && (!key || !t.linkKey || t.linkKey === key)
+    return !!t && t.kind !== 'simulator' && linksConflict(key, t.linkKey)
   },
   release: async () => {
     const t = transport
@@ -145,14 +147,17 @@ import.meta.hot?.dispose(() => tabLink.close())
 /** Ganchos de apertura para los transportes de hardware (mismo camino para el selector y los ya autorizados) */
 function openHooks(opts: ConnectOptions): OpenHooks {
   const progress = (text: string, detail?: string) => {
-    consoleLog.add('info', detail ? `Falló el intento (navegador: ${detail}). ${text}` : text)
+    const line = detail ? `Falló el intento (navegador: ${detail}). ${text}` : text
+    consoleLog.add('info', line)
+    diagLog.add(line)
     opts.onProgress?.(text)
   }
   return {
     signal: opts.signal,
     onProgress: progress,
+    onDiagnostic: (line) => diagLog.add(line),
     beforeOpen: async (key) => {
-      // Esta misma pestaña acaba de cerrar ese enlace: el HC-05 tarda en soltarlo
+      // Esta misma pestaña acaba de cerrar ese enlace: el módulo tarda en soltarlo
       const since = performance.now() - lastHwClose.at
       if (lastHwClose.key === key && since < RELEASE_GRACE_MS) await wait(RELEASE_GRACE_MS - since, opts.signal)
       let waited = false
@@ -175,7 +180,7 @@ function openHooks(opts: ConnectOptions): OpenHooks {
  * Conecta y devuelve null si todo salió bien, o el error para mostrarlo.
  * Importante: el selector del navegador solo abre si se pide justo tras el clic,
  * así que aquí no hay esperas antes de requestPort/requestDevice. Las esperas
- * (otras pestañas, reintentos del HC-05) van después, en los ganchos de apertura.
+ * (otras pestañas, reintentos del módulo) van después, en los ganchos de apertura.
  * Los dispositivos ya autorizados (Reconectar, reconnectLast) pasan por aquí igual.
  */
 export async function connect(kind: TransportKind, opts: ConnectOptions = {}): Promise<TransportError | null> {
@@ -211,6 +216,7 @@ export async function connect(kind: TransportKind, opts: ConnectOptions = {}): P
             })
     store().set({ status: 'connecting', transportKind: kind, linkNote: null })
     pendingHello = null
+    diagLog.add(attemptText(kind, opts))
     try {
       await t.connect()
       // Se cerró el diálogo justo cuando terminaba de abrir (o el simulador): no se queda conectado
@@ -228,6 +234,7 @@ export async function connect(kind: TransportKind, opts: ConnectOptions = {}): P
           ? err
           : new TransportError('No se pudo conectar con el carrito.', 'unknown', undefined, errorText(err))
       const text = e.hint ? `${e.message} ${e.hint}` : e.message
+      diagLog.add(`Error [${e.code}]: ${e.message}${e.detail ? ` | navegador: ${e.detail}` : ''}`)
       // Cancelar a medio abrir (cerrar el diálogo) no es un error: solo queda en la consola
       const quiet = e.code === 'cancelled' || e.code === 'aborted'
       consoleLog.add(quiet ? 'info' : 'err', e.detail ? `${text} (navegador: ${e.detail})` : text)
@@ -252,8 +259,17 @@ export async function connect(kind: TransportKind, opts: ConnectOptions = {}): P
       vbat: 0,
       lastRunMs: null,
     })
+    // La próxima vez el diálogo ofrece primero este método (y este módulo BLE)
+    if (kind !== 'simulator') {
+      saveLastLink(t instanceof BleTransport ? { kind, name: t.deviceName || undefined, id: t.deviceId || undefined } : { kind })
+    }
     const baudNote = kind === 'serial' ? ` a ${baud} baud` : ''
     consoleLog.add('info', `Conectado a ${t.label}${baudNote}`)
+    diagLog.add(`Conectado: ${t.label}${baudNote}`)
+    for (const n of t.notices ?? []) {
+      consoleLog.add('err', n)
+      store().toast('info', n)
+    }
     const hello = pendingHello
     pendingHello = null
     const text = hello ? `Conectado a ${t.label}. ${hello}` : `Conectado a ${t.label}`
@@ -269,12 +285,30 @@ export async function connect(kind: TransportKind, opts: ConnectOptions = {}): P
   }
 }
 
+const METHOD_NAME: Record<TransportKind, string> = {
+  bluetooth: 'Bluetooth clásico (RFCOMM)',
+  ble: 'Bluetooth LE',
+  serial: 'Puerto serie',
+  simulator: 'Simulador',
+}
+
+/** "Intento: Bluetooth clásico (RFCOMM), con la lista del navegador" (para el diagnóstico) */
+function attemptText(kind: TransportKind, opts: ConnectOptions): string {
+  const how = opts.port || opts.device ? 'ya autorizado' : kind === 'simulator' ? '' : 'con la lista del navegador'
+  const mode = kind === 'serial' && opts.mode ? `, lista: ${opts.mode === 'any' ? 'todos los puertos' : 'Bluetooth'}` : ''
+  return `Intento: ${METHOD_NAME[kind]}${how ? `, ${how}` : ''}${mode}`
+}
+
 // -------------------------------------------------------------- dispositivos recordados
 export interface RememberedDevice {
   id: string
   label: string
   kind: 'bluetooth' | 'serial' | 'ble'
-  /** El último puerto con el que se conectó en este navegador */
+  /**
+   * Es el último dispositivo con el que se conectó en este navegador. Un puerto
+   * autorizado que nunca abrió (p. ej. el RFCOMM de un BT04-A en Mac) no lo es,
+   * ni el último puerto si después funcionó Bluetooth LE.
+   */
   last?: boolean
   port?: SerialPort
   device?: BluetoothDevice
@@ -284,15 +318,23 @@ export interface RememberedDevice {
 export async function listRemembered(): Promise<RememberedDevice[]> {
   const env = detectEnv()
   const [ports, devices] = await Promise.all([listKnownPorts(env.os), listKnownBleDevices()])
+  const lastLink = loadLastLink()
+  const bleWasLast = lastLink?.kind === 'ble'
   return [
     ...ports.map((p, i) => ({
       id: `serial-${i}`,
       label: p.label,
       kind: p.bluetooth ? ('bluetooth' as const) : ('serial' as const),
-      last: p.last,
+      last: p.last && !bleWasLast,
       port: p.port,
     })),
-    ...devices.map((d) => ({ id: `ble-${d.id}`, label: `${d.name?.trim() || 'Módulo'} · BLE`, kind: 'ble' as const, device: d })),
+    ...devices.map((d) => ({
+      id: `ble-${d.id}`,
+      label: bleDeviceLabel(d),
+      kind: 'ble' as const,
+      last: bleWasLast && !!lastLink.id && lastLink.id === d.id,
+      device: d,
+    })),
   ]
 }
 
@@ -300,10 +342,15 @@ export function connectRemembered(d: RememberedDevice, opts: Omit<ConnectOptions
   return connect(d.kind, { ...opts, port: d.port, device: d.device })
 }
 
-/** Reconecta con un clic al último dispositivo usado (si no, prefiere un puerto Bluetooth) */
+/**
+ * Reconecta con un clic al último dispositivo usado (si no, prefiere uno del
+ * método que funcionó la última vez, luego un puerto Bluetooth)
+ */
 export async function reconnectLast(opts: Omit<ConnectOptions, 'port' | 'device'> = {}): Promise<TransportError | null> {
   const list = await listRemembered()
-  const first = list.find((d) => d.last) ?? list.find((d) => d.kind === 'bluetooth') ?? list[0]
+  const lastKind = loadLastLink()?.kind
+  const first =
+    list.find((d) => d.last) ?? (lastKind && list.find((d) => d.kind === lastKind)) ?? list.find((d) => d.kind === 'bluetooth') ?? list[0]
   if (!first) return new TransportError('No hay dispositivos autorizados todavía.', 'no-devices')
   return connectRemembered(first, opts)
 }
@@ -349,7 +396,9 @@ function handleClose(reason?: string, detail?: string) {
     ...(runStartedAt ? { lastRunMs: Math.round(performance.now() - runStartedAt) } : {}),
   })
   // El texto original del navegador (en inglés) solo va a la consola
-  consoleLog.add(reason ? 'err' : 'info', reason ? (detail ? `${reason} (navegador: ${detail})` : reason) : 'Desconectado')
+  const line = reason ? (detail ? `${reason} (navegador: ${detail})` : reason) : 'Desconectado'
+  consoleLog.add(reason ? 'err' : 'info', line)
+  diagLog.add(`Cerrado: ${line}`)
   if (reason) store().toast('error', reason)
 }
 
@@ -364,6 +413,11 @@ function sendAutoPing() {
 export async function send(text: string, log = true): Promise<boolean> {
   if (!transport) {
     store().toast('error', 'No hay conexión con el carrito.')
+    return false
+  }
+  // Módulo BLE que solo notifica: los pings automáticos se omiten sin ruido
+  if (transport.canWrite === false) {
+    if (log) consoleLog.add('err', `No se envió ${text.trim()}: el módulo no acepta comandos.`)
     return false
   }
   try {

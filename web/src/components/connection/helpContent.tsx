@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { ConnectMethod, OsName } from '../../lib/env'
+import { DUAL_MODE_ASK, type ConnectMethod, type OsName } from '../../lib/env'
 import { B, Code } from './guides'
 
 /** Datos de ayuda: orden de las pestañas por sistema y qué revisar si el selector salió vacío. */
@@ -29,31 +29,42 @@ export interface NotFoundContent {
 
 /** Qué revisar cuando el selector se cerró sin elegir nada (o salió vacío) */
 export function notFoundContent(method: Exclude<ConnectMethod, 'simulator'>, os: OsName): NotFoundContent {
-  const led = <>El LED del HC-05 debe parpadear rápido. Lento (cada 2 s) es modo AT; doble parpadeo es que ya está conectado a otro equipo.</>
-  const maybeBle = <>Si HC-05 nunca aparece en los ajustes del sistema, tu módulo puede ser Bluetooth LE.</>
+  const led = (
+    <>
+      El LED del módulo debe parpadear rápido. Fijo (o doble parpadeo en el HC-05) es que ya está conectado a otro equipo; lento (cada 2
+      s) en un HC-05 es modo AT.
+    </>
+  )
+  const maybeBle = (
+    <>
+      {DUAL_MODE_ASK} Es doble (clásico y LE): prueba <B>Bluetooth LE</B>. Si tu módulo nunca aparece en los ajustes del sistema,
+      puede ser solo Bluetooth LE.
+    </>
+  )
 
   if (method === 'bluetooth') {
     if (os === 'mac') {
       return {
-        title: 'No apareció el HC-05',
+        title: 'No apareció tu módulo Bluetooth',
         intro: 'En Mac, la lista solo muestra módulos Bluetooth clásico que ya están emparejados, y solo si el navegador tiene permiso de Bluetooth.',
+        // El BT04-A primero: es lo que propone el botón principal de esta vista en Mac
         checks: [
+          maybeBle,
           <>
-            ¿Aparece HC-05 en <B>Ajustes del Sistema → Bluetooth</B>? Si no, emparéjalo (PIN <Code>1234</Code>). Puede tardar hasta 30 s
-            en aparecer.
+            ¿Aparece tu módulo (HC-05, HC-06) en <B>Ajustes del Sistema → Bluetooth</B>? Si no, emparéjalo (PIN <Code>1234</Code>).
+            Puede tardar hasta 30 s en aparecer.
           </>,
           <>
             ¿Está activado tu navegador en <B>Ajustes del Sistema → Privacidad y seguridad → Bluetooth</B>? Después de activarlo,
             ciérralo con <Code>⌘Q</Code> y vuelve a abrirlo.
           </>,
           led,
-          maybeBle,
         ],
       }
     }
     if (os === 'windows') {
       return {
-        title: 'No apareció el HC-05',
+        title: 'No apareció tu módulo Bluetooth',
         intro: 'La lista solo muestra módulos Bluetooth clásico que ya están emparejados en Windows.',
         checks: [
           <>
@@ -69,7 +80,7 @@ export function notFoundContent(method: Exclude<ConnectMethod, 'simulator'>, os:
       }
     }
     return {
-      title: 'No apareció el HC-05',
+      title: 'No apareció tu módulo Bluetooth',
       intro: 'La lista solo muestra módulos Bluetooth clásico que ya están emparejados en el sistema.',
       checks: [
         <>
@@ -84,7 +95,7 @@ export function notFoundContent(method: Exclude<ConnectMethod, 'simulator'>, os:
   if (method === 'ble') {
     return {
       title: 'No apareció el módulo Bluetooth LE',
-      intro: 'Los módulos BLE no se emparejan en el sistema: aparecen directo en la lista con nombres como HMSoft, BT05, MLT-BT05, CC41-A, AT-09 o JDY-08.',
+      intro: 'Los módulos BLE no se emparejan en el sistema: aparecen directo en la lista con nombres como BT04-A, HMSoft, BT05, MLT-BT05, CC41-A, AT-09 o JDY-08.',
       checks: [
         os === 'mac' ? (
           <>
@@ -95,7 +106,14 @@ export function notFoundContent(method: Exclude<ConnectMethod, 'simulator'>, os:
           <>El Bluetooth de la computadora debe estar encendido.</>
         ),
         <>El módulo no debe estar conectado a otro equipo (celular o LightBlue): su LED parpadea mientras espera y queda fijo al conectarse.</>,
-        <>Si tu módulo es HC-05 o HC-06, es Bluetooth clásico y no aparece aquí.</>,
+        os === 'mac' ? (
+          <>
+            HC-05 y HC-06 no aparecen aquí. Los módulos dobles (BT04-A, JDY-33) sí: si lo emparejaste en{' '}
+            <B>Ajustes del Sistema → Bluetooth</B>, olvídalo ahí y vuelve a buscar. Si un BT04-A nunca aparece aquí, es solo clásico.
+          </>
+        ) : (
+          <>HC-05 y HC-06 no aparecen aquí. Los módulos dobles (BT04-A, JDY-33) sí.</>
+        ),
       ],
     }
   }
@@ -115,13 +133,13 @@ export function notFoundContent(method: Exclude<ConnectMethod, 'simulator'>, os:
     ) : null
   return {
     title: 'No apareció el puerto',
-    intro: 'Esta lista muestra los puertos serie: el cable USB del Nano y los puertos que el sistema crea al emparejar el HC-05.',
+    intro: 'Esta lista muestra los puertos serie: el cable USB del Nano y los puertos que el sistema crea al emparejar el módulo Bluetooth.',
     checks: [
       <>Cable USB: usa un cable de datos (algunos solo cargan) y prueba otro puerto USB.</>,
       ...(driver ? [driver] : []),
       <>
-        Puerto Bluetooth: el HC-05 debe estar emparejado para que el sistema cree su puerto (en Mac <Code>cu.HC-05</Code>,{' '}
-        <Code>cu.HC-05-DevB</Code> o el nombre de tu módulo; en Windows el COM saliente).
+        Puerto Bluetooth: el módulo debe estar emparejado para que el sistema cree su puerto (en Mac el nombre de tu módulo, como{' '}
+        <Code>cu.HC-05</Code> o <Code>cu.BT04-A</Code>; en Windows el COM saliente).
       </>,
     ],
   }
