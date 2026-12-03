@@ -5,6 +5,7 @@ import { SerialConsole } from './components/console/SerialConsole'
 import { Dashboard } from './components/Dashboard'
 import { Toasts } from './components/layout/Toasts'
 import { TopBar } from './components/layout/TopBar'
+import { UpdateBanner } from './components/layout/UpdateBanner'
 import { SessionsView } from './components/sessions/SessionsView'
 import { useHotkeys } from './hooks/useHotkeys'
 import { actions, isConnected, markLap } from './lib/link'
@@ -55,6 +56,7 @@ export default function App() {
           </motion.div>
         </main>
         <Toasts />
+        <UpdateBanner />
       </div>
     </MotionConfig>
   )
