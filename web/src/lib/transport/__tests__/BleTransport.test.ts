@@ -433,3 +433,48 @@ describe('findUart con DX-BT04-A (FFE1 solo notifica, FFE2 escribe)', () => {
     expect(uart?.notify).toBe(ffe1)
   })
 })
+
+describe('escritura con módulo que rechaza FFE1 (BT04-A real)', () => {
+  class RejectingChar extends FakeChar {
+    override writeValue(): Promise<void> {
+      return Promise.reject(new DOMException('GATT operation not permitted.', 'NotSupportedError'))
+    }
+    override writeValueWithResponse(): Promise<void> {
+      return this.writeValue()
+    }
+    override writeValueWithoutResponse(): Promise<void> {
+      return this.writeValue()
+    }
+  }
+  class ListingService extends FakeService {
+    async getCharacteristics() {
+      return [...this.chars.values()] as unknown as BluetoothRemoteGATTCharacteristic[]
+    }
+  }
+
+  it('si FFE1 declara escritura pero el módulo la rechaza, manda por FFE2', async () => {
+    const ffe1 = new RejectingChar(HM10_CHAR)
+    const ffe2 = new FakeChar(norm(0xffe2))
+    const dev = new FakeDevice('BT04-A', [new ListingService(HM10, [ffe1, ffe2])])
+    const { t } = setup(dev)
+    await t.connect()
+    expect(t.channelInfo).toContain('ffe2')
+    await t.write('$STOP*00\n')
+    await t.write('$SET,kd,4.2*00\n')
+    expect(ffe2.writes.length).toBeGreaterThan(0)
+    expect(new TextDecoder().decode(new Uint8Array(ffe2.writes.flatMap((w) => w.bytes)))).toBe('$STOP*00\n$SET,kd,4.2*00\n')
+  })
+
+  it('si solo existe FFE1 y rechaza un modo, prueba el otro', async () => {
+    class NoRespRejects extends FakeChar {
+      override writeValueWithoutResponse(): Promise<void> {
+        return Promise.reject(new DOMException('GATT operation not permitted.', 'NotSupportedError'))
+      }
+    }
+    const c = new NoRespRejects(HM10_CHAR)
+    const { t } = setup(new FakeDevice('HMSoft', [new ListingService(HM10, [c])]))
+    await t.connect()
+    await t.write('$PING,1*00\n')
+    expect(c.writes.map((w) => w.method)).toContain('withResponse')
+  })
+})

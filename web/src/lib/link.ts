@@ -254,6 +254,7 @@ export async function connect(kind: TransportKind, opts: ConnectOptions = {}): P
     })
     const baudNote = kind === 'serial' ? ` a ${baud} baud` : ''
     consoleLog.add('info', `Conectado a ${t.label}${baudNote}`)
+    if ('channelInfo' in t && typeof t.channelInfo === 'string' && t.channelInfo) consoleLog.add('info', t.channelInfo)
     const hello = pendingHello
     pendingHello = null
     const text = hello ? `Conectado a ${t.label}. ${hello}` : `Conectado a ${t.label}`

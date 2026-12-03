@@ -53,6 +53,20 @@ interface UartLink {
   profile: BleProfile
   write: BluetoothRemoteGATTCharacteristic
   notify: BluetoothRemoteGATTCharacteristic
+  /** Características escribibles en orden de preferencia (la primera es `write`) */
+  writeCandidates: BluetoothRemoteGATTCharacteristic[]
+}
+
+const shortUuid = (c: BluetoothRemoteGATTCharacteristic) => {
+  const m = /^0000([0-9a-f]{4})-0000-1000-8000-00805f9b34fb$/i.exec(c.uuid ?? '')
+  return m ? m[1] : (c.uuid ?? '?')
+}
+
+function propsText(c: BluetoothRemoteGATTCharacteristic): string {
+  const p = c.properties
+  return [p?.read && 'read', p?.write && 'write', p?.writeWithoutResponse && 'writeNoResp', p?.notify && 'notify', p?.indicate && 'indicate']
+    .filter(Boolean)
+    .join('/')
 }
 
 const canWrite = (c: BluetoothRemoteGATTCharacteristic) => !!(c.properties?.writeWithoutResponse || c.properties?.write)
@@ -81,21 +95,36 @@ export async function findUart(server: BluetoothRemoteGATTServer): Promise<UartL
     }
     const preferredWrite = await byUuid(profile.write)
     const preferredNotify = profile.notify === profile.write ? preferredWrite : await byUuid(profile.notify)
-    const write =
-      (preferredWrite && canWrite(preferredWrite) ? preferredWrite : null) ??
-      all.find((c) => canWrite(c) && c.uuid !== preferredNotify?.uuid) ??
-      all.find(canWrite) ??
-      null
     const notify = (preferredNotify && canNotify(preferredNotify) ? preferredNotify : null) ?? all.find(canNotify) ?? null
-    if (write && notify) return { profile, write, notify }
+    // Primero una escribible distinta de la que notifica (FFE2 en el DX-BT04-A),
+    // luego la del perfil y al final cualquiera escribible
+    const pool = [...all, ...(preferredWrite ? [preferredWrite] : [])]
+    const writeCandidates: BluetoothRemoteGATTCharacteristic[] = []
+    const push = (c: BluetoothRemoteGATTCharacteristic | null | undefined) => {
+      if (c && canWrite(c) && !writeCandidates.some((x) => x.uuid === c.uuid)) writeCandidates.push(c)
+    }
+    for (const c of pool) if (c.uuid !== notify?.uuid) push(c)
+    push(preferredWrite)
+    for (const c of pool) push(c)
+    // Si el módulo no declara nada escribible, aún se intenta con la del perfil
+    if (!writeCandidates.length && preferredWrite) writeCandidates.push(preferredWrite)
+    const write = writeCandidates[0] ?? null
+    if (write && notify) return { profile, write, notify, writeCandidates }
   }
   return null
 }
 
-function writeChunk(c: BluetoothRemoteGATTCharacteristic, chunk: Uint8Array<ArrayBuffer>): Promise<void> {
-  if (c.properties.writeWithoutResponse && c.writeValueWithoutResponse) return c.writeValueWithoutResponse(chunk)
-  if (c.properties.write && c.writeValueWithResponse) return c.writeValueWithResponse(chunk)
-  return c.writeValue(chunk)
+/** Modos de escritura a probar, primero el que declara la característica */
+function writeModes(c: BluetoothRemoteGATTCharacteristic): Array<(chunk: Uint8Array<ArrayBuffer>) => Promise<void>> {
+  const modes: Array<(chunk: Uint8Array<ArrayBuffer>) => Promise<void>> = []
+  const nr = c.writeValueWithoutResponse?.bind(c)
+  const wr = c.writeValueWithResponse?.bind(c)
+  const noResp = nr ? (b: Uint8Array<ArrayBuffer>) => nr(b) : null
+  const withResp = wr ? (b: Uint8Array<ArrayBuffer>) => wr(b) : null
+  if (c.properties?.writeWithoutResponse && noResp) modes.push(noResp)
+  if (c.properties?.write && withResp) modes.push(withResp)
+  if (!modes.length) modes.push((b) => c.writeValue(b))
+  return modes
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => Error): Promise<T> {
@@ -155,6 +184,9 @@ export class BleTransport implements Transport {
   private device: BluetoothDevice | null = null
   private rx: BluetoothRemoteGATTCharacteristic | null = null
   private tx: BluetoothRemoteGATTCharacteristic | null = null
+  private txCandidates: BluetoothRemoteGATTCharacteristic[] = []
+  /** Qué características se usan, para la consola */
+  channelInfo = ''
   private writeChain: Promise<void> = Promise.resolve()
   /** Desde que empieza el cierre (por el usuario o porque se cayó el módulo) */
   private stopping = false
@@ -244,6 +276,10 @@ export class BleTransport implements Transport {
       }
       this.profile = uart.profile
       this.tx = uart.write
+      this.txCandidates = uart.writeCandidates
+      this.channelInfo = `Canal BLE: recibe por ${shortUuid(uart.notify)} (${propsText(uart.notify)}), envía por ${uart.writeCandidates
+        .map((c) => `${shortUuid(c)} (${propsText(c)})`)
+        .join(' → ')}`
       this.rx = uart.notify
       uart.notify.addEventListener('characteristicvaluechanged', this.onValue)
       // Algunos clones en macOS no responden a startNotifications(): cancelar no debe quedarse esperando
@@ -306,16 +342,40 @@ export class BleTransport implements Transport {
     }
   }
 
-  /** Trocea en paquetes de 20 bytes y los manda uno tras otro, en orden */
+  /**
+   * Trocea en paquetes de 20 bytes y los manda uno tras otro, en orden. Si el
+   * módulo rechaza la escritura ("GATT operation not permitted"), prueba el otro
+   * modo de escritura y luego la siguiente característica escribible.
+   */
   write(text: string): Promise<void> {
     const run = this.writeChain.then(async () => {
-      const tx = this.tx
-      if (!tx || this.stopping) throw new TransportError('No hay conexión', 'lost')
-      for (const chunk of chunkBytes(this.encoder.encode(text))) await writeChunk(tx, chunk)
+      if (!this.tx || this.stopping) throw new TransportError('No hay conexión', 'lost')
+      for (const chunk of chunkBytes(this.encoder.encode(text))) await this.writeWithFallback(chunk)
     })
     // Que un fallo no bloquee las escrituras siguientes
     this.writeChain = run.catch(() => undefined)
     return run
+  }
+
+  private async writeWithFallback(chunk: Uint8Array<ArrayBuffer>): Promise<void> {
+    const start = this.tx
+    if (!start) throw new TransportError('No hay conexión', 'lost')
+    const order = [start, ...this.txCandidates.filter((c) => c !== start)]
+    let firstErr: unknown = null
+    for (const c of order) {
+      for (const mode of writeModes(c)) {
+        try {
+          await mode(chunk)
+          if (c !== this.tx) this.tx = c
+          return
+        } catch (err) {
+          firstErr ??= err
+          const name = (err as { name?: string } | null)?.name
+          if (name !== 'NotSupportedError' && name !== 'NotAllowedError' && name !== 'InvalidModificationError') throw err
+        }
+      }
+    }
+    throw firstErr
   }
 
   disconnect(): Promise<void> {
