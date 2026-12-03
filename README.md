@@ -145,7 +145,7 @@ Atajos de teclado:
 3. **Switch en OFF y desconecta el HC-05**: usa D0/D1, los mismos pines que el USB.
 4. Sube el código y vuelve a conectar el HC-05.
 
-Se comporta como la v21: al prender espera 3 s y arranca solo (`AUTO_START` en `config.h`). Además:
+Al prender **no arranca solo**: espera a que le des Start desde la página o con el botón D12. Si quieres que arranque solo 3 s después de prenderlo, como la v21, pon `AUTO_START 1` en `config.h`. Además:
 
 - Desde la página puedes dar **Start**, **Start 3 s** y **Stop**.
 - El botón **D12** arranca (con 3 s de espera) o detiene.

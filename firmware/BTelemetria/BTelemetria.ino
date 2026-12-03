@@ -504,7 +504,7 @@ void setup() {
   aviso(guardados ? "Seguidor v21-BT listo (ajustes de la EEPROM)" : "Seguidor v21-BT listo (ajustes v21)");
   enviarAjustes();
 
-  if (AUTO_START) esperarYArrancar();   // igual que la v21: 3 s y arranca solo
+  if (AUTO_START) esperarYArrancar();   // con AUTO_START 1, igual que la v21: 3 s y arranca solo
 }
 
 void loop() {

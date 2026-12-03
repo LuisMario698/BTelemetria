@@ -28,7 +28,7 @@
 #define SENSOR_PINS {A7, A6, A5, A4, A3, A2, A1, A0}
 
 // ---------------------------------------------------------------- Arranque
-#define AUTO_START 1             // 1 = al prender espera 3 s y arranca solo (como la v21)
+#define AUTO_START 0             // 0 = espera Start (página o botón D12); 1 = al prender espera 3 s y arranca solo (como la v21)
 #define ESPERA_ARRANQUE 3000     // ms para quitar la mano antes de arrancar
 #define PIN_BUTTON 12            // botón D12: arranca (con espera) / detiene
 #define BUTTON_ACTIVE_LOW 1      // botón a GND con pull-up interno
