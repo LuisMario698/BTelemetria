@@ -269,10 +269,46 @@ export async function describeGatt(server: BluetoothRemoteGATTServer): Promise<s
   }
 }
 
-function writeChunk(c: BluetoothRemoteGATTCharacteristic, chunk: Uint8Array<ArrayBuffer>): Promise<void> {
-  if (c.properties.writeWithoutResponse && c.writeValueWithoutResponse) return c.writeValueWithoutResponse(chunk)
-  if (c.properties.write && c.writeValueWithResponse) return c.writeValueWithResponse(chunk)
-  return c.writeValue(chunk)
+type WriteMode = (chunk: Uint8Array<ArrayBuffer>) => Promise<void>
+
+/** Modos de escritura a probar, primero el que declara la característica */
+function writeModes(c: BluetoothRemoteGATTCharacteristic): WriteMode[] {
+  const nr = c.writeValueWithoutResponse?.bind(c)
+  const wr = c.writeValueWithResponse?.bind(c)
+  const modes: WriteMode[] = []
+  if (c.properties.writeWithoutResponse && nr) modes.push((b) => nr(b))
+  if (c.properties.write && wr) modes.push((b) => wr(b))
+  if (!modes.length) modes.push((b) => c.writeValue(b))
+  return modes
+}
+
+/** El módulo (o Chrome) rechazó esa forma de escribir: vale probar otra */
+function writeRejected(err: unknown): boolean {
+  const name = (err as { name?: unknown } | null)?.name
+  return name === 'NotSupportedError' || name === 'NotAllowedError' || name === 'InvalidModificationError'
+}
+
+/**
+ * Características donde intentar escribir, en orden: la elegida y luego las
+ * demás escribibles de los mismos servicios (la que notifica al final). Algunos
+ * módulos declaran escritura en FFE1 pero la rechazan ("GATT operation not
+ * permitted") y solo aceptan en otra.
+ */
+async function writeCandidates(server: BluetoothRemoteGATTServer, uart: UartLink): Promise<BluetoothRemoteGATTCharacteristic[]> {
+  if (!uart.write) return []
+  const out = [uart.write]
+  try {
+    const services = [uart.write.service, uart.notify.service].filter((x, i, a): x is BluetoothRemoteGATTService => !!x && a.indexOf(x) === i)
+    const chars = (await Promise.all(services.map((sv) => charsOf(server, sv)))).flat()
+    const add = (c: BluetoothRemoteGATTCharacteristic) => {
+      if (canWrite(c) && !out.some((x) => x === c || (x.uuid === c.uuid && x.service === c.service))) out.push(c)
+    }
+    for (const c of chars) if (c.uuid !== uart.notify.uuid) add(c)
+    for (const c of chars) add(c)
+  } catch {
+    /* basta con la elegida */
+  }
+  return out
 }
 
 /**
@@ -391,6 +427,8 @@ export class BleTransport implements Transport {
   private device: BluetoothDevice | null = null
   private rx: BluetoothRemoteGATTCharacteristic | null = null
   private tx: BluetoothRemoteGATTCharacteristic | null = null
+  /** Alternativas de escritura si el módulo rechaza `tx` */
+  private txCandidates: BluetoothRemoteGATTCharacteristic[] = []
   private writeChain: Promise<void> = Promise.resolve()
   /** Desde que empieza el cierre (por el usuario o porque se cayó el módulo) */
   private stopping = false
@@ -500,6 +538,7 @@ export class BleTransport implements Transport {
         this.notices.push(`${name || 'El módulo'} solo envía datos: verás la telemetría, pero no llegarán los comandos (Start, Stop, ajustes).`)
       }
       this.tx = uart.write
+      this.txCandidates = await untilAborted(writeCandidates(server, uart), signal)
       this.rx = uart.notify
       uart.notify.addEventListener('characteristicvaluechanged', this.onValue)
       // Algunos clones en macOS no responden a startNotifications(): no se espera para siempre,
@@ -587,11 +626,37 @@ export class BleTransport implements Transport {
       const tx = this.tx
       if (!this.rx || this.stopping) throw new TransportError('No hay conexión', 'lost')
       if (!tx) throw new TransportError('El módulo no acepta comandos (no tiene característica de escritura).', 'no-service')
-      for (const chunk of chunkBytes(this.encoder.encode(text))) await writeChunk(tx, chunk)
+      for (const chunk of chunkBytes(this.encoder.encode(text))) await this.writeWithFallback(tx, chunk)
     })
     // Que un fallo no bloquee las escrituras siguientes
     this.writeChain = run.catch(() => undefined)
     return run
+  }
+
+  /**
+   * Escribe un trozo. Si el módulo rechaza la escritura, prueba el otro modo
+   * (con o sin respuesta) y luego las otras características escribibles; la que
+   * funcione se queda para lo siguiente.
+   */
+  private async writeWithFallback(tx: BluetoothRemoteGATTCharacteristic, chunk: Uint8Array<ArrayBuffer>): Promise<void> {
+    const order = [tx, ...this.txCandidates.filter((c) => c !== tx)]
+    let first: unknown = null
+    for (const c of order) {
+      for (const mode of writeModes(c)) {
+        try {
+          await mode(chunk)
+          if (c !== this.tx) {
+            this.tx = c
+            this.diag(`El módulo rechazó la escritura en ${describeChar(tx)}; ahora se escribe en ${describeChar(c)}`)
+          }
+          return
+        } catch (err) {
+          first ??= err
+          if (!writeRejected(err)) throw err
+        }
+      }
+    }
+    throw first
   }
 
   disconnect(): Promise<void> {

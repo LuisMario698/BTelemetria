@@ -24,6 +24,8 @@ interface BluetoothCharacteristicProperties {
 
 interface BluetoothRemoteGATTCharacteristic extends EventTarget {
   readonly uuid: string
+  /** Servicio al que pertenece (Chrome lo expone; puede faltar en dispositivos falsos) */
+  readonly service?: BluetoothRemoteGATTService
   readonly properties: BluetoothCharacteristicProperties
   readonly value?: DataView | null
   startNotifications(): Promise<BluetoothRemoteGATTCharacteristic>

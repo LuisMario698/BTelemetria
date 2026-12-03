@@ -68,6 +68,8 @@ class FakeService {
   constructor(uuid: string, chars: FakeChar[]) {
     this.uuid = uuid
     this.chars = new Map(chars.map((c) => [c.uuid, c]))
+    // Como en Chrome: cada característica sabe a qué servicio pertenece
+    for (const c of chars) Object.defineProperty(c, 'service', { value: this, configurable: true })
   }
   async getCharacteristic(uuid: BluetoothCharacteristicUUID) {
     const c = this.chars.get(norm(uuid))
@@ -660,5 +662,44 @@ describe('BleTransport: perfiles de módulos chinos', () => {
     expect(shortUuid(0xffe0)).toBe('ffe0')
     expect(shortUuid('0000FFE1-0000-1000-8000-00805F9B34FB')).toBe('ffe1')
     expect(shortUuid(NUS)).toBe(NUS)
+  })
+})
+
+describe('escritura con un módulo que rechaza FFE1 aunque la declare (BT04-A real)', () => {
+  class RejectingChar extends FakeChar {
+    override writeValue(): Promise<void> {
+      return Promise.reject(new DOMException('GATT operation not permitted.', 'NotSupportedError'))
+    }
+    override writeValueWithResponse(): Promise<void> {
+      return this.writeValue()
+    }
+    override writeValueWithoutResponse(): Promise<void> {
+      return this.writeValue()
+    }
+  }
+
+  it('cambia a otra característica escribible y se queda con ella', async () => {
+    const ffe1 = new RejectingChar(HM10_CHAR)
+    const other = new FakeChar(norm(0xffe3), { props: { notify: false } })
+    const dev = new FakeDevice('BT04-A', [new FakeService(HM10, [ffe1, other])])
+    const { t } = setup(dev)
+    await t.connect()
+    await t.write('$STOP*00\n')
+    await t.write('$SET,kd,4.2*00\n')
+    const sent = new TextDecoder().decode(new Uint8Array(other.writes.flatMap((w) => w.bytes)))
+    expect(sent).toBe('$STOP*00\n$SET,kd,4.2*00\n')
+  })
+
+  it('si solo hay una característica y rechaza un modo, prueba el otro', async () => {
+    class NoRespRejects extends FakeChar {
+      override writeValueWithoutResponse(): Promise<void> {
+        return Promise.reject(new DOMException('GATT operation not permitted.', 'NotSupportedError'))
+      }
+    }
+    const c = new NoRespRejects(HM10_CHAR)
+    const { t } = setup(new FakeDevice('HMSoft', [new FakeService(HM10, [c])]))
+    await t.connect()
+    await t.write('$PING,1*00\n')
+    expect(c.writes.map((w) => w.method)).toContain('withResponse')
   })
 })

@@ -155,7 +155,11 @@ function openHooks(opts: ConnectOptions): OpenHooks {
   return {
     signal: opts.signal,
     onProgress: progress,
-    onDiagnostic: (line) => diagLog.add(line),
+    onDiagnostic: (line) => {
+      diagLog.add(line)
+      // Qué canal BLE se usa: visible en Consola para poder copiarlo
+      if (/^(Perfil UART|El módulo rechazó)/.test(line)) consoleLog.add('info', line)
+    },
     beforeOpen: async (key) => {
       // Esta misma pestaña acaba de cerrar ese enlace: el módulo tarda en soltarlo
       const since = performance.now() - lastHwClose.at
@@ -423,12 +427,22 @@ export async function send(text: string, log = true): Promise<boolean> {
   try {
     await transport.write(text)
     if (log) consoleLog.add('out', text)
+    lastSendError = ''
     return true
   } catch (err) {
-    consoleLog.add('err', `No se pudo enviar: ${String(err)}`)
+    // El mismo error en cada ping se registra una sola vez
+    const msg = `No se pudo enviar: ${String(err)}`
+    if (msg !== lastSendError) {
+      consoleLog.add('err', msg)
+      diagLog.add(msg)
+    }
+    lastSendError = msg
     return false
   }
 }
+
+/** Último error de envío, para no repetirlo en la consola */
+let lastSendError = ''
 
 export function isConnected() {
   return transport !== null
